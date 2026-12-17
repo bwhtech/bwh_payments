@@ -16,7 +16,12 @@ from werkzeug.wrappers import Response
 
 from bwh_payments.base_class import CheckoutSession, PaymentGatewayBase, RefundResult, WebhookEvent
 from bwh_payments.bwh_payments.utils import add_reference_id, supports_currency
-from bwh_payments.currency import get_minor_unit_exponent, validate_transaction_currency
+from bwh_payments.currency import (
+	from_minor_units,
+	get_minor_unit_exponent,
+	to_minor_units,
+	validate_transaction_currency,
+)
 from bwh_payments.services.payu.base import BasePayUClient, PayURefund, payu_hash
 from bwh_payments.services.payu.live import LivePayUClient
 from bwh_payments.services.payu.stub import StubPayUClient
@@ -127,11 +132,18 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 			"email": payment_request.customer_email or "",
 			"phone": payment_request.customer_phone or "",
 		}
-		# sha512(key|txnid|amount|productinfo|firstname|email|udf1..udf5||||||salt), udfs left empty.
+		split_request = []
+		if payment_request.splits:
+			fields["api_version"] = "7"
+			fields["splitRequest"] = build_split_request(payment_request)
+			split_request = [fields["splitRequest"]]
+		# sha512(key|txnid|amount|productinfo|firstname|email|udf1..udf5||||||salt[|splitRequest]), udfs
+		# left empty.
 		fields["hash"] = payu_hash(
 			*(fields[name] for name in ("key", "txnid", "amount", "productinfo", "firstname", "email")),
 			*[""] * 10,
 			self.get_password("merchant_salt"),
+			*split_request,
 		)
 		bounce = f"{ENDPOINT}.return_from_payu?request={payment_request.name}&outcome="
 		fields["surl"] = get_url(f"{bounce}success")
@@ -172,13 +184,15 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		)
 
 	def get_response_hash(self, data: dict) -> str:
-		"""sha512([additionalCharges|]salt|status||||||udf5..udf1|email|firstname|productinfo|amount|txnid|key).
+		"""sha512([additionalCharges|]salt|status[|splitInfo]||||||udf5..udf1|email|firstname|productinfo|amount|
+		txnid|key).
 
 		Our own key, not the posted one, so an event for another merchant fails the check.
 		"""
 		parts = [
 			self.get_password("merchant_salt"),
 			data.get("status") or "",
+			*([data["splitInfo"]] if data.get("splitInfo") else []),
 			*[""] * 5,
 			*(data.get(f"udf{index}") or "" for index in range(5, 0, -1)),
 			*(data.get(name) or "" for name in ("email", "firstname", "productinfo", "amount", "txnid")),
@@ -255,6 +269,25 @@ def read_body(payload: bytes) -> dict:
 		data = json.loads(text)
 		return data if isinstance(data, dict) else {}
 	return dict(parse_qsl(text, keep_blank_values=True))
+
+
+def build_split_request(payment_request) -> str:
+	"""PayU's `splitRequest`. The platform's share (`aggregatorCharges`) goes on the first payee."""
+	currency = payment_request.currency_code
+	platform = to_minor_units(payment_request.amount, currency) - sum(
+		to_minor_units(split.amount, currency) for split in payment_request.splits
+	)
+	split_info = {
+		split.account_id: {
+			"aggregatorSubTxnId": split.transfer_id,
+			"aggregatorSubAmt": format_payu_amount(split.amount, currency),
+			"aggregatorCharges": format_payu_amount(
+				from_minor_units(platform if index == 0 else 0, currency), currency
+			),
+		}
+		for index, split in enumerate(payment_request.splits)
+	}
+	return json.dumps({"type": "absolute", "splitInfo": split_info}, separators=(",", ":"))
 
 
 def format_payu_amount(amount: float, currency: str) -> str:

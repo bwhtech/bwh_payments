@@ -1,6 +1,9 @@
 # Copyright (c) 2026, Build With Hussain and contributors
 # See license.txt
 
+import hashlib
+import json
+
 import frappe
 from frappe.utils import add_to_date, get_datetime
 
@@ -9,8 +12,12 @@ from bwh_payments.bwh_payments.doctype.gateway_linked_account.test_gateway_linke
 	PayUSplitTestCase,
 	make_linked_account,
 )
-from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_settings import PAYU_GATEWAY
-from bwh_payments.services.payu.stub import StubPayUClient
+from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_settings import (
+	PAYU_GATEWAY,
+	PAYU_KEY,
+	PAYU_SALT,
+)
+from bwh_payments.services.payu.stub import StubPayUClient, build_payment_event
 
 CUSTOMER = {
 	"customer_email": "asha@example.com",
@@ -86,3 +93,36 @@ class TestSplitRequest(PayUSplitTestCase):
 		payment_request.save(ignore_permissions=True)
 		payment_request.reload()
 		self.assertEqual(payment_request.splits[0].hold_until, add_to_date(get_datetime(paid_at), days=2))
+
+
+class TestPayUSplitCheckout(PayUSplitTestCase):
+	def get_settings(self):
+		return frappe.get_single("PayU Gateway Settings")
+
+	def test_the_split_form_is_signed_with_split_request_after_the_salt(self):
+		payment_request = make_split_request(1000, 900)
+		split = payment_request.splits[0]
+
+		fields = self.get_settings().build_checkout_form(payment_request)[1]
+
+		split_request = (
+			f'{{"type":"absolute","splitInfo":{{"{split.account_id}":{{"aggregatorSubTxnId":'
+			f'"{payment_request.order_ref}-1","aggregatorSubAmt":"900.00","aggregatorCharges":"100.00"}}}}}}'
+		)
+		self.assertEqual((fields["api_version"], fields["splitRequest"]), ("7", split_request))
+		expected = (
+			f"{PAYU_KEY}|{payment_request.order_ref}|1000.00|{payment_request.name}|Asha|asha@example.com"
+			f"|||||||||||{PAYU_SALT}|{split_request}"
+		)
+		self.assertEqual(fields["hash"], hashlib.sha512(expected.encode()).hexdigest())
+
+	def test_a_signed_event_with_split_info_is_accepted(self):
+		split_info = json.dumps({"child_key": {"aggregatorSubAmt": "900.00"}})
+		StubPayUClient.pay("txn_split", {"splitInfo": {"child_key": {"aggregatorSubAmt": "900.00"}}})
+
+		event = self.get_settings().handle_webhook(
+			build_payment_event("txn_split", PAYU_KEY, PAYU_SALT, split_info=split_info),
+			{"Content-Type": "application/x-www-form-urlencoded"},
+		)
+
+		self.assertEqual(event.status, "Paid")

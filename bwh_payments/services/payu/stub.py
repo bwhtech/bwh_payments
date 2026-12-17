@@ -18,6 +18,8 @@ class StubPayUClient(BasePayUClient):
 	# PayU's own shape: var1 = mihpayid, var2 = token, var3 = amount.
 	created_refunds: ClassVar[list[dict]] = []
 	refund_error: ClassVar[str | None] = None
+	# The split ledger by mihpayid, in `get_split_info`'s shape plus the stub's own `status`.
+	splits: ClassVar[dict[str, list[dict]]] = {}
 
 	@classmethod
 	def reset(cls):
@@ -25,6 +27,7 @@ class StubPayUClient(BasePayUClient):
 		cls.refunds = {}
 		cls.created_refunds = []
 		cls.refund_error = None
+		cls.splits = {}
 
 	@classmethod
 	def set_status(cls, txnid: str, unmappedstatus: str) -> str:
@@ -36,9 +39,23 @@ class StubPayUClient(BasePayUClient):
 		return transaction.mihpayid
 
 	@classmethod
-	def pay(cls, txnid: str) -> str:
-		"""Capture the payment and return its mihpayid. PayU also logs the capture as an action."""
+	def pay(cls, txnid: str, split_request: dict | None = None) -> str:
+		"""Capture the payment and return its mihpayid. PayU also logs the capture as an action.
+
+		With `split_request` (the checkout's `splitRequest`), PayU holds each payee's share.
+		"""
 		mihpayid = cls.set_status(txnid, "captured")
+		if split_request:
+			cls.splits[mihpayid] = [
+				{
+					"merchantKey": merchant_key,
+					"aggregatorSubTxnId": split.get("aggregatorSubTxnId"),
+					"amount": split.get("aggregatorSubAmt"),
+					"splitType": "absolute",
+					"status": "held",
+				}
+				for merchant_key, split in split_request["splitInfo"].items()
+			]
 		capture = PayURefund(
 			request_id=new_request_id(), status="SUCCESS", mihpayid=mihpayid, action="capture"
 		)
@@ -102,6 +119,7 @@ def build_payment_event(
 	unmappedstatus: str = "captured",
 	additional_charges: str | None = None,
 	amount: str = "100.00",
+	split_info: str | None = None,
 ) -> bytes:
 	"""The form PayU posts to surl, furl and the payment webhook, signed with the reverse hash."""
 	transaction = StubPayUClient.transactions.get(txnid)
@@ -119,8 +137,12 @@ def build_payment_event(
 		**{f"udf{index}": "" for index in range(1, 6)},
 	}
 	# Written out apart from the controller, so a wrong formula there fails the tests.
+	status = fields["status"]
+	if split_info:
+		fields["splitInfo"] = split_info
+		status = f"{status}|{split_info}"
 	reverse = (
-		f"{salt}|{fields['status']}|||||||||||{fields['email']}|{fields['firstname']}"
+		f"{salt}|{status}|||||||||||{fields['email']}|{fields['firstname']}"
 		f"|{fields['productinfo']}|{amount}|{txnid}|{key}"
 	)
 	if additional_charges:

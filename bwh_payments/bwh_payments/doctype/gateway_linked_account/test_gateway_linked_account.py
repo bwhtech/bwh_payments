@@ -23,6 +23,7 @@ def make_linked_account(status: str = "Active", ref_docname: str = "INR", **fiel
 			"ref_doctype": "Currency",
 			"ref_docname": ref_docname,
 			"status": status,
+			"account_id": f"child_{frappe.generate_hash(length=8)}",
 			**fields,
 		}
 	).insert(ignore_permissions=True)
