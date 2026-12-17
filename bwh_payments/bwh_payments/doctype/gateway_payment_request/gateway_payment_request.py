@@ -247,11 +247,12 @@ class GatewayPaymentRequest(Document):
 		with named_lock(get_split_lock_name(self.name)):
 			self.reload()
 			settings = self.get_gateway_settings()
-			if any(split.status == "Pending" for split in self.splits):
+			if pending := [split for split in self.splits if split.status == "Pending"]:
 				# A gateway that will not list the splits yet must not keep them from failing after a day.
 				self.apply_split_transfers(
 					_("Could not read the splits of {0}").format(self.name),
 					lambda: settings.get_split_transfers(self),
+					pending,
 				)
 				self.fail_unconfirmed_splits()
 
@@ -262,16 +263,18 @@ class GatewayPaymentRequest(Document):
 					self.apply_split_transfers(
 						_("Could not release split {0}").format(split.name),
 						lambda split=split: [settings.release_split(self, split)],
+						[split],
 					)
 
-	def apply_split_transfers(self, error_title: str, get_transfers):
+	def apply_split_transfers(self, error_title: str, get_transfers, splits: list):
+		"""Apply what the gateway reports to `splits` only, so a settled sibling is never moved back."""
 		try:
 			transfers: list[SplitTransfer] = get_transfers()
 		except Exception:
 			frappe.clear_last_message()
 			frappe.log_error(title=error_title, reference_doctype=self.doctype, reference_name=self.name)
 			return
-		rows = {split.name: split for split in self.splits}
+		rows = {split.name: split for split in splits}
 		for transfer in transfers:
 			if split := rows.get(transfer.split):
 				split.db_set({"status": transfer.status, "gateway_status": transfer.gateway_status})

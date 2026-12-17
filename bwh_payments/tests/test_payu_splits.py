@@ -37,6 +37,20 @@ def make_split_request(amount: float = 1000, payee: float = 900, hold_days: int 
 	return create_payment("Currency", "INR", amount, "INR", PAYU_GATEWAY, splits=splits, **CUSTOMER)
 
 
+def make_two_split_request(first: float, second: float, first_hold: int = 2, second_hold: int = 2):
+	"""Two payees; the first carries the platform's share at checkout."""
+	return make_split_request(
+		splits=[
+			{"linked_account": make_linked_account().name, "amount": first, "hold_days": first_hold},
+			{
+				"linked_account": make_linked_account(ref_docname="USD").name,
+				"amount": second,
+				"hold_days": second_hold,
+			},
+		]
+	)
+
+
 def pay(payment_request) -> str:
 	"""The shopper pays through the checkout form, so PayU holds what its splitRequest names."""
 	fields = frappe.get_single("PayU Gateway Settings").build_checkout_form(payment_request)[1]
@@ -207,6 +221,19 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		with self.freeze_time(add_to_date(now_datetime(), days=2, hours=1)):
 			sync_splits()
 		self.assertEqual(get_split(payment_request).status, "Settled")
+
+	def test_a_sync_leaves_a_settled_sibling_alone(self):
+		payment_request = make_two_split_request(600, 300, first_hold=0, second_hold=2)
+		pay(payment_request)
+		update_splits(payment_request)
+		settled, held = payment_request.reload().splits
+		self.assertEqual((settled.status, held.status), ("Settled", "Held"))
+		held.db_set("status", "Pending")
+
+		update_splits(payment_request)
+
+		self.assertEqual([split.status for split in payment_request.reload().splits], ["Settled", "Held"])
+		self.assertEqual(len(StubPayUClient.released), 1)
 
 	def test_already_accepted_counts_as_settled(self):
 		payment_request = make_split_request(hold_days=0)
