@@ -34,7 +34,7 @@ IGNORE_TEST_RECORD_DEPENDENCIES = [
 ]
 
 
-def configure_payu_gateway(enable_splits: int = 0):
+def configure_payu_gateway(enable_splits: int = 0, **fields):
 	settings = frappe.get_single("PayU Gateway Settings")
 	settings.update(
 		{
@@ -46,6 +46,7 @@ def configure_payu_gateway(enable_splits: int = 0):
 			"success_url": SUCCESS_URL,
 			"failure_url": FAILURE_URL,
 			"cancelled_url": "https://shop.test/en/cart",
+			**fields,
 		}
 	)
 	settings.save(ignore_permissions=True)

@@ -15,7 +15,10 @@ from frappe.utils.data import flt
 from werkzeug.wrappers import Response
 
 from bwh_payments.base_class import (
+	BusinessType,
 	CheckoutSession,
+	LinkedAccountDetails,
+	LinkedAccountState,
 	PaymentGatewayBase,
 	RefundResult,
 	SplitTransfer,
@@ -46,6 +49,18 @@ PAYU_STATUS_MAP = {
 	"captured": "Paid",
 	"usercancelled": "Cancelled",
 	"autorefund": "Not Paid",
+}
+PAYU_BUSINESS_ENTITY_IDS = {
+	BusinessType.INDIVIDUAL: 14,
+	BusinessType.PROPRIETORSHIP: 2,
+	BusinessType.PARTNERSHIP: 3,
+	BusinessType.PRIVATE_LIMITED: 4,
+	BusinessType.PUBLIC_LIMITED: 5,
+	BusinessType.LLP: 6,
+	BusinessType.TRUST: 7,
+	BusinessType.SOCIETY: 8,
+	BusinessType.EDUCATION: 13,
+	BusinessType.NGO: 15,
 }
 # To `gateway_refund.REFUND_STATUS_MAP` values; anything else is pending.
 PAYU_REFUND_STATUS_MAP = {"success": "processed", "failure": "failed", "failed": "failed"}
@@ -93,7 +108,13 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		if frappe.in_test:
 			return StubPayUClient()
 
-		return LivePayUClient(self.merchant_key, self.get_password("merchant_salt"), bool(self.test_mode))
+		return LivePayUClient(
+			self.merchant_key,
+			self.get_password("merchant_salt"),
+			bool(self.test_mode),
+			hub_client_id=self.hub_client_id,
+			hub_client_secret=self.get_password("hub_client_secret", raise_exception=False),
+		)
 
 	def supported_currencies(self) -> tuple[str, ...]:
 		return PAYU_SUPPORTED_CURRENCIES
@@ -188,6 +209,65 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 			transfer_id=split.transfer_id,
 			status="Settled",
 			gateway_status="release_accepted",
+		)
+
+	def submit_linked_account(self, account, details: LinkedAccountDetails) -> None:
+		"""Create the child merchant, then give it its bank account. Each step's ids are committed at once,
+		so a resubmission resumes where a failed one stopped instead of creating a second child."""
+		reference = frappe.parse_json(account.gateway_reference or "{}")
+		client = self.get_client()
+		if "uuid" not in reference:
+			child = client.create_child_merchant(self.build_child_merchant(details))
+			reference.update(uuid=child.uuid, mid=child.mid)
+			save_gateway_reference(account, reference)
+		if not reference.get("bank_updated"):
+			client.update_child_bank(
+				reference["uuid"],
+				{
+					"bank_account_number": details.bank_account_number,
+					"ifsc_code": details.ifsc_code,
+					"holder_name": details.beneficiary_name,
+				},
+			)
+			reference["bank_updated"] = 1
+			save_gateway_reference(account, reference)
+
+	def build_child_merchant(self, details: LinkedAccountDetails) -> dict:
+		return {
+			"product": "PayUBiz",
+			"merchant_type": "aggregator",
+			"aggregator_parent_mid": self.parent_mid,
+			"name": details.contact_name,
+			"email": details.email,
+			"mobile": details.phone,
+			"business_entity_id": PAYU_BUSINESS_ENTITY_IDS[details.business_type],
+			"business_category_id": self.default_business_category_id,
+			"business_sub_category_id": self.default_business_sub_category_id,
+			"pancard_number": details.pan,
+			"pancard_name": details.legal_name,
+			"business_name": details.legal_name,
+			"gst_number": details.gstin,
+			"address": details.address.model_dump(),
+		}
+
+	def get_linked_account_state(self, account) -> LinkedAccountState | None:
+		reference = frappe.parse_json(account.gateway_reference or "{}")
+		# Linked by hand from PayU's dashboard: PayU's onboarding API does not know it, so its status stays.
+		if "uuid" not in reference:
+			return None
+
+		sub_account = self.get_client().get_sub_account(self.parent_mid, reference["mid"])
+		if sub_account.onboarding_completed:
+			status = "Active"
+		elif sub_account.rejection_reasons:
+			status = "Needs Clarification"
+		else:
+			status = "Pending"
+		return LinkedAccountState(
+			status=status,
+			gateway_status=sub_account.status,
+			account_id=sub_account.pg_key,
+			requirements=sub_account.rejection_reasons,
 		)
 
 	def get_payment_status(self, session_id: str) -> str:
@@ -299,6 +379,11 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		)
 		# Accepted means queued; the refund webhook or a sync settles it.
 		return RefundResult(refund_id=refund.request_id, status="pending", amount=amount)
+
+
+def save_gateway_reference(account, reference: dict):
+	account.db_set("gateway_reference", json.dumps(reference))
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 
 def read_status(status: str | None) -> str:

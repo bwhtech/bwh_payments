@@ -9,9 +9,11 @@ from frappe import _
 
 from bwh_payments.services.payu.base import (
 	BasePayUClient,
+	PayUChildMerchant,
 	PayUCommandResult,
 	PayURefund,
 	PayUSplitInfo,
+	PayUSubAccount,
 	PayUTransaction,
 )
 
@@ -30,6 +32,11 @@ class StubPayUClient(BasePayUClient):
 	released: ClassVar[list[dict]] = []
 	release_error: ClassVar[str | None] = None
 	released_already: ClassVar[set[str]] = set()
+	# Onboarding requests as sent: the child merchant payloads, and {"uuid", "bank"} per bank update.
+	created_children: ClassVar[list[dict]] = []
+	bank_updates: ClassVar[list[dict]] = []
+	sub_accounts: ClassVar[dict[str, PayUSubAccount]] = {}
+	failing_onboarding_step: ClassVar[str | None] = None
 
 	@classmethod
 	def reset(cls):
@@ -41,6 +48,10 @@ class StubPayUClient(BasePayUClient):
 		cls.released = []
 		cls.release_error = None
 		cls.released_already = set()
+		cls.created_children = []
+		cls.bank_updates = []
+		cls.sub_accounts = {}
+		cls.failing_onboarding_step = None
 
 	@classmethod
 	def set_status(cls, txnid: str, unmappedstatus: str) -> str:
@@ -102,6 +113,41 @@ class StubPayUClient(BasePayUClient):
 	def drop_split_info(cls, mihpayid: str):
 		"""PayU does not list the payment's splits yet."""
 		cls.splits.pop(mihpayid, None)
+
+	@classmethod
+	def fail_next_onboarding_call(cls, step: str):
+		"""Refuse the next "child" (create) or "bank" (update) onboarding call."""
+		cls.failing_onboarding_step = step
+
+	@classmethod
+	def set_sub_account(
+		cls, mid: str, onboarding_completed: bool, pg_key: str | None, rejection_reasons: list[dict]
+	):
+		cls.sub_accounts[mid] = PayUSubAccount(
+			onboarding_completed=onboarding_completed,
+			pg_key=pg_key,
+			status="completed" if onboarding_completed else "pending",
+			rejection_reasons=rejection_reasons,
+		)
+
+	def refuse_onboarding_call(self, step: str):
+		if self.failing_onboarding_step == step:
+			type(self).failing_onboarding_step = None
+			frappe.throw(_("PayU rejected the request: {0}").format("service unavailable"))
+
+	def create_child_merchant(self, payload: dict) -> PayUChildMerchant:
+		self.refuse_onboarding_call("child")
+		self.created_children.append(payload)
+		return PayUChildMerchant(
+			uuid=frappe.generate_hash(length=16), mid=str(random.randrange(10**6, 10**7))
+		)
+
+	def update_child_bank(self, uuid: str, bank: dict) -> None:
+		self.refuse_onboarding_call("bank")
+		self.bank_updates.append({"uuid": uuid, "bank": bank})
+
+	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount:
+		return self.sub_accounts.get(mid, PayUSubAccount(status="pending")).model_copy()
 
 	def get_split_info(self, mihpayid: str) -> PayUSplitInfo:
 		splits = self.splits.get(mihpayid)

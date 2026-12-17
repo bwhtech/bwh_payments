@@ -1,9 +1,10 @@
 """Entry points for other apps. Nothing here checks permissions, so never whitelist these."""
 
 import frappe
+import pydantic
 from frappe import _
 
-from bwh_payments.base_class import GatewayInfo, GatewayOption
+from bwh_payments.base_class import GatewayInfo, GatewayOption, LinkedAccountDetails
 from bwh_payments.bwh_payments.doctype.gateway_payment_request.gateway_payment_request import (
 	GatewayPaymentRequest,
 	SplitAlreadySettledError,
@@ -28,13 +29,16 @@ __all__ = [
 	"from_minor_units",
 	"get_gateway_options",
 	"get_gateways",
+	"get_linked_account",
 	"get_payment_gateways",
 	"get_split_gateways",
 	"record_external_payment",
 	"record_external_refund",
 	"refund",
 	"resolve_payment_mode",
+	"submit_linked_account",
 	"supports_splits",
+	"sync_linked_account",
 	"sync_refunds",
 	"to_minor_units",
 	"validate_currency",
@@ -195,3 +199,61 @@ def record_external_refund(
 	)
 	gateway_refund.flags.imported = True
 	return gateway_refund.insert(ignore_permissions=True)
+
+
+def get_linked_account(gateway: str, ref_doctype: str, ref_docname: str) -> str | None:
+	"""The payee's newest account on `gateway` that is not Suspended. Only an Active one receives money."""
+	accounts = frappe.get_all(
+		"Gateway Linked Account",
+		filters={
+			"gateway": gateway,
+			"ref_doctype": ref_doctype,
+			"ref_docname": ref_docname,
+			"status": ["!=", "Suspended"],
+		},
+		order_by="creation desc",
+		limit=1,
+		pluck="name",
+	)
+	return accounts[0] if accounts else None
+
+
+def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, details: dict):
+	"""Onboard the payee on `gateway`, or resume an onboarding that stopped, and return its account.
+
+	`details` (`LinkedAccountDetails`) go to the gateway only: they are never stored or logged.
+	"""
+	try:
+		details = LinkedAccountDetails.model_validate(details)
+	except pydantic.ValidationError as error:
+		invalid = sorted({".".join(map(str, item["loc"])) for item in error.errors()})
+	else:
+		invalid = None
+	# Thrown outside the except block: pydantic's message repeats the values, PAN and bank details included.
+	if invalid:
+		frappe.throw(_("Invalid payee details: {0}").format(", ".join(invalid)))
+
+	if name := get_linked_account(gateway, ref_doctype, ref_docname):
+		account = frappe.get_doc("Gateway Linked Account", name)
+	else:
+		account = frappe.get_doc(
+			{
+				"doctype": "Gateway Linked Account",
+				"gateway": gateway,
+				"ref_doctype": ref_doctype,
+				"ref_docname": ref_docname,
+			}
+		).insert(ignore_permissions=True)
+		# Committed before the gateway call, so the ids each onboarding step returns have a row to land on.
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+
+	get_gateway_settings(gateway).submit_linked_account(account, details)
+	account.reload()
+	account.update_from_gateway()
+	return account
+
+
+def sync_linked_account(linked_account: str):
+	account = frappe.get_doc("Gateway Linked Account", linked_account)
+	account.update_from_gateway()
+	return account

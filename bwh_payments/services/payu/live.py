@@ -3,26 +3,43 @@ import json
 import frappe
 from frappe import _
 from frappe.integrations.utils import create_request_log, make_post_request
+from frappe.utils import get_request_session
 
 from bwh_payments.services.payu.base import (
 	BasePayUClient,
+	PayUChildMerchant,
 	PayUCommandResult,
 	PayURefund,
 	PayUSplitInfo,
+	PayUSubAccount,
 	PayUTransaction,
 	payu_hash,
 )
 
 PAYU_TEST_URL = "https://test.payu.in/merchant/postservice.php?form=2"
 PAYU_LIVE_URL = "https://info.payu.in/merchant/postservice.php?form=2"
+PAYU_HUB_URLS = {True: "https://uat-accounts.payu.in", False: "https://accounts.payu.in"}
+PAYU_ONBOARDING_URLS = {True: "https://uat-onepayuonboarding.payu.in", False: "https://onboarding.payu.in"}
+HUB_TIMEOUT = 60
 SETTINGS_DOCTYPE = "PayU Gateway Settings"
 
 
 class LivePayUClient(BasePayUClient):
-	def __init__(self, key: str, salt: str, test_mode: bool):
+	def __init__(
+		self,
+		key: str,
+		salt: str,
+		test_mode: bool,
+		hub_client_id: str | None = None,
+		hub_client_secret: str | None = None,
+	):
 		self.key = key
 		self.salt = salt
 		self.url = PAYU_TEST_URL if test_mode else PAYU_LIVE_URL
+		self.hub_url = PAYU_HUB_URLS[bool(test_mode)]
+		self.onboarding_url = PAYU_ONBOARDING_URLS[bool(test_mode)]
+		self.hub_client_id = hub_client_id
+		self.hub_client_secret = hub_client_secret
 
 	def verify_payment(self, txnid: str) -> PayUTransaction:
 		response = self.post_command("verify_payment", txnid)
@@ -53,6 +70,72 @@ class LivePayUClient(BasePayUClient):
 
 	def release_settlement(self, mihpayid: str, child_mid: str) -> PayUCommandResult:
 		return PayUCommandResult.model_validate(self.post_command("release_settlement", mihpayid, child_mid))
+
+	def create_child_merchant(self, payload: dict) -> PayUChildMerchant:
+		response = self.hub_request(
+			"POST", "/api/v3/product_accounts", "refer_child_merchant", json={"product_account": payload}
+		)
+		return PayUChildMerchant.model_validate(response.get("product_account") or response)
+
+	def update_child_bank(self, uuid: str, bank: dict) -> None:
+		self.hub_request(
+			"PUT",
+			f"/api/v3/product_accounts/{uuid}",
+			"refer_child_merchant",
+			json={"product_account": {"bank_detail": bank}},
+		)
+
+	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount:
+		response = self.hub_request(
+			"GET",
+			f"/api/v3/product_accounts/{parent_mid}/sub_accounts",
+			"fetch_child_merchants",
+			params={"search_term": "identifier", "search_text": mid},
+		)
+		accounts = response.get("sub_accounts") or []
+		account = accounts[0] if accounts else {}
+		pg_key = (account.get("product_account_detail") or {}).get("pg_key")
+		return PayUSubAccount.model_validate({**account, "pg_key": pg_key})
+
+	def get_hub_token(self, scope: str) -> str:
+		cache_key = f"bwh_payments:payu_hub_token:{self.hub_client_id}:{scope}"
+		if token := frappe.cache.get_value(cache_key):
+			return token
+
+		response = self.send(
+			"POST",
+			f"{self.hub_url}/oauth/token",
+			"/oauth/token",
+			data={
+				"grant_type": "client_credentials",
+				"client_id": self.hub_client_id,
+				"client_secret": self.hub_client_secret,
+				"scope": scope,
+			},
+		)
+		frappe.cache.set_value(
+			cache_key, response["access_token"], expires_in_sec=max(int(response["expires_in"]) - 60, 1)
+		)
+		return response["access_token"]
+
+	def hub_request(self, method: str, path: str, scope: str, **kwargs) -> dict:
+		headers = {"Authorization": f"Bearer {self.get_hub_token(scope)}"}
+		return self.send(method, f"{self.onboarding_url}{path}", path, headers=headers, **kwargs)
+
+	def send(self, method: str, url: str, endpoint: str, **kwargs) -> dict:
+		# Not make_request: on a failure it logs a traceback whose variables hold the payee's PAN and bank
+		# details. Only the endpoint and the HTTP status are logged here.
+		response = None
+		try:
+			response = get_request_session().request(method, url, timeout=HUB_TIMEOUT, **kwargs)
+			response.raise_for_status()
+			body = response.json() if response.content else {}
+		except Exception as exception:
+			status = response.status_code if response is not None else type(exception).__name__
+			log_request(None, endpoint=endpoint, error=f"HTTP {status}")
+			frappe.throw(_("PayU rejected the request: {0}").format(_("unknown error")))
+		log_request(None, endpoint=endpoint, output={"status": response.status_code})
+		return body if isinstance(body, dict) else {}
 
 	def post_command(self, command: str, *variables: str, **named_variables: str) -> dict:
 		# Only var1 is hashed: sha512(key|command|var1|salt).
@@ -97,10 +180,10 @@ def get_details(response: dict, key: str) -> dict:
 	return (response.get("transaction_details") or {}).get(key) or {}
 
 
-def log_request(command: str, output=None, error=None):
-	# The form carries the merchant key and hash, so only the endpoint and command are logged.
+def log_request(command: str | None, output=None, error=None, endpoint: str = "postservice.php"):
+	# Requests carry the merchant key, hashes and payee details, so only the endpoint and command are logged.
 	create_request_log(
-		{"endpoint": "postservice.php", "command": command},
+		{"endpoint": endpoint, "command": command},
 		service_name="PayU",
 		is_remote_request=True,
 		reference_doctype=SETTINGS_DOCTYPE,

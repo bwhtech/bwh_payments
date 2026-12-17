@@ -50,6 +50,20 @@ class PayUCommandResult(GatewayModel):
 	msg: str | None = None
 
 
+class PayUChildMerchant(GatewayModel):
+	uuid: str
+	mid: str
+
+
+class PayUSubAccount(GatewayModel):
+	"""A child merchant as PayU's sub-account listing shows it."""
+
+	onboarding_completed: bool = False
+	pg_key: str | None = None
+	status: str | None = None
+	rejection_reasons: list[dict] = Field(default_factory=list)
+
+
 class BasePayUClient(ABC):
 	"""PayU's merchant postservice commands. A refused command raises `frappe.ValidationError`."""
 
@@ -67,6 +81,17 @@ class BasePayUClient(ABC):
 	@abstractmethod
 	def list_refunds(self, mihpayid: str) -> list[PayURefund]:
 		"""Every action PayU holds for a payment, its capture included."""
+
+	@abstractmethod
+	def create_child_merchant(self, payload: dict) -> PayUChildMerchant:
+		"""Onboard a payee as a child merchant under our aggregator account."""
+
+	@abstractmethod
+	def update_child_bank(self, uuid: str, bank: dict) -> None:
+		"""Give a child merchant its payout bank account. PayU verifies it by penny drop."""
+
+	@abstractmethod
+	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount: ...
 
 	@abstractmethod
 	def get_split_info(self, mihpayid: str) -> PayUSplitInfo:

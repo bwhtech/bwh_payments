@@ -5,6 +5,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
+from bwh_payments.base_class import LinkedAccountState
 from bwh_payments.bwh_payments.utils import get_gateway_settings
 
 
@@ -49,4 +50,34 @@ class GatewayLinkedAccount(Document):
 				_("{0} already has an Active account on {1}").format(
 					frappe.bold(self.ref_docname), frappe.bold(self.gateway)
 				)
+			)
+
+	def update_from_gateway(self):
+		state = get_gateway_settings(self.gateway).get_linked_account_state(self)
+		if state is None:
+			return
+		state = LinkedAccountState.model_validate(state)
+		self.update(
+			{
+				"status": state.status,
+				"gateway_status": state.gateway_status,
+				"requirements": state.requirements,
+				"account_id": state.account_id or self.account_id,
+			}
+		)
+		self.save(ignore_permissions=True)
+
+
+def sync_linked_accounts():
+	"""Hourly: follow payees through onboarding until the gateway activates them."""
+	for name in frappe.get_all(
+		"Gateway Linked Account", filters={"status": ["in", ("Pending", "Needs Clarification")]}, pluck="name"
+	):
+		try:
+			frappe.get_doc("Gateway Linked Account", name).update_from_gateway()
+		except Exception:
+			frappe.log_error(
+				title=_("Could not sync linked account {0}").format(name),
+				reference_doctype="Gateway Linked Account",
+				reference_name=name,
 			)
