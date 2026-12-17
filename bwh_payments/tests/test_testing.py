@@ -141,7 +141,8 @@ class TestSiteSettingsRestore(IntegrationTestCase):
 		original = frappe.db.get_single_value(settings, "merchant_key")
 		rows = testing.get_settings_rows(settings)
 		frappe.db.set_single_value(settings, "merchant_key", "changed_by_a_test")
-		frappe.db.commit()
+		# The restore runs on its own connection, which must see the change and not wait on its row lock.
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 		# On its own thread, as at exit: it opens and closes its own site connection.
 		restore = Thread(target=testing.restore_site_settings, args=(frappe.local.site, settings, rows))

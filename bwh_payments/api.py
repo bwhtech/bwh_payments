@@ -226,7 +226,7 @@ def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, deta
 	try:
 		details = LinkedAccountDetails.model_validate(details)
 	except pydantic.ValidationError as error:
-		invalid = sorted({".".join(map(str, item["loc"])) for item in error.errors()})
+		invalid = sorted({".".join(str(part) for part in item["loc"]) for item in error.errors()})
 	else:
 		invalid = None
 	# Thrown outside the except block: pydantic's message repeats the values, PAN and bank details included.
