@@ -28,8 +28,9 @@ class LivePayUClient(BasePayUClient):
 		response = self.post_command("verify_payment", txnid)
 		return PayUTransaction.model_validate(get_details(response, txnid))
 
-	def refund(self, mihpayid: str, token: str, amount: str) -> PayURefund:
-		response = self.post_command("cancel_refund_transaction", mihpayid, token, amount)
+	def refund(self, mihpayid: str, token: str, amount: str, split_refunds: dict | None = None) -> PayURefund:
+		var8 = {"var8": json.dumps(split_refunds, separators=(",", ":"))} if split_refunds else {}
+		response = self.post_command("cancel_refund_transaction", mihpayid, token, amount, **var8)
 		return PayURefund.model_validate({"mihpayid": mihpayid, "amt": amount, **response})
 
 	def get_refund(self, request_id: str) -> PayURefund:
@@ -53,7 +54,7 @@ class LivePayUClient(BasePayUClient):
 	def release_settlement(self, mihpayid: str, child_mid: str) -> PayUCommandResult:
 		return PayUCommandResult.model_validate(self.post_command("release_settlement", mihpayid, child_mid))
 
-	def post_command(self, command: str, *variables: str) -> dict:
+	def post_command(self, command: str, *variables: str, **named_variables: str) -> dict:
 		# Only var1 is hashed: sha512(key|command|var1|salt).
 		data = {
 			"key": self.key,
@@ -61,6 +62,7 @@ class LivePayUClient(BasePayUClient):
 			"hash": payu_hash(self.key, command, variables[0], self.salt),
 		}
 		data.update({f"var{index}": value for index, value in enumerate(variables, start=1)})
+		data.update(named_variables)
 
 		try:
 			response = make_post_request(self.url, data=data)

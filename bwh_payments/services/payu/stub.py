@@ -21,7 +21,7 @@ class StubPayUClient(BasePayUClient):
 
 	transactions: ClassVar[dict[str, PayUTransaction]] = {}
 	refunds: ClassVar[dict[str, PayURefund]] = {}
-	# PayU's own shape: var1 = mihpayid, var2 = token, var3 = amount.
+	# PayU's own shape: var1 = mihpayid, var2 = token, var3 = amount, and var8 (split refunds) when set.
 	created_refunds: ClassVar[list[dict]] = []
 	refund_error: ClassVar[str | None] = None
 	# The splits PayU holds, by mihpayid, in `get_split_info`'s shape.
@@ -123,8 +123,9 @@ class StubPayUClient(BasePayUClient):
 			return PayUTransaction(mihpayid="Not Found", status="Not Found")
 		return self.transactions[txnid].model_copy()
 
-	def refund(self, mihpayid: str, token: str, amount: str) -> PayURefund:
-		self.created_refunds.append({"var1": mihpayid, "var2": token, "var3": amount})
+	def refund(self, mihpayid: str, token: str, amount: str, split_refunds: dict | None = None) -> PayURefund:
+		var8 = {"var8": split_refunds} if split_refunds else {}
+		self.created_refunds.append({"var1": mihpayid, "var2": token, "var3": amount, **var8})
 		if message := self.refund_error:
 			type(self).refund_error = None
 			frappe.throw(_("PayU rejected the request: {0}").format(message))

@@ -31,6 +31,7 @@ from bwh_payments.currency import (
 from bwh_payments.services.payu.base import BasePayUClient, PayURefund, payu_hash
 from bwh_payments.services.payu.live import LivePayUClient
 from bwh_payments.services.payu.stub import StubPayUClient
+from bwh_payments.splits import SplitRefund
 
 SETTINGS_DOCTYPE = "PayU Gateway Settings"
 ENDPOINT = "/api/method/bwh_payments.bwh_payments.doctype.payu_gateway_settings.payu_gateway_settings"
@@ -275,16 +276,26 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		refund = self.get_client().get_refund(refund_id)
 		return RefundResult(refund_id=refund_id, status=read_refund_status(refund.status))
 
-	def refund_payment(self, session_id: str, amount: float, currency: str | None = None) -> RefundResult:
+	def refund_payment(
+		self,
+		session_id: str,
+		amount: float,
+		currency: str | None = None,
+		*,
+		reference: str | None = None,
+		split_refunds: list[SplitRefund] | None = None,
+	) -> RefundResult:
 		mihpayid = self.get_transaction_ref(session_id)
 		if not mihpayid:
 			frappe.throw(_("PayU has no captured payment to refund"))
 
+		currency = currency or "INR"
 		# PayU dedupes refunds on the token, at most 23 characters.
 		refund = self.get_client().refund(
 			mihpayid,
-			frappe.generate_hash(length=20),
-			format_payu_amount(amount, currency or "INR"),
+			reference or frappe.generate_hash(length=20),
+			format_payu_amount(amount, currency),
+			split_refunds and build_split_refund(amount, currency, split_refunds),
 		)
 		# Accepted means queued; the refund webhook or a sync settles it.
 		return RefundResult(refund_id=refund.request_id, status="pending", amount=amount)
@@ -327,6 +338,24 @@ def build_split_request(payment_request) -> str:
 		for index, split in enumerate(payment_request.splits)
 	}
 	return json.dumps({"type": "absolute", "splitInfo": split_info}, separators=(",", ":"))
+
+
+def build_split_refund(amount: float, currency: str, split_refunds: list[SplitRefund]) -> dict:
+	"""PayU's `var8`. Each `amount` is gross: the payee's part plus the platform's, which goes on the first
+	payee, so the amounts add up to the refund."""
+	platform = to_minor_units(amount, currency) - sum(
+		split_refund.amount_minor for split_refund in split_refunds
+	)
+	var8 = {}
+	for index, split_refund in enumerate(split_refunds):
+		platform_part = platform if index == 0 else 0
+		var8[split_refund.account_id] = {
+			"amount": format_payu_amount(
+				from_minor_units(split_refund.amount_minor + platform_part, currency), currency
+			),
+			"aggregatorRefundAmount": format_payu_amount(from_minor_units(platform_part, currency), currency),
+		}
+	return var8
 
 
 def format_payu_amount(amount: float, currency: str) -> str:

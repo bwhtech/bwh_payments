@@ -8,7 +8,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_to_date, get_datetime, now_datetime
 
-from bwh_payments.api import create_payment
+from bwh_payments.api import SplitAlreadySettledError, create_payment
 from bwh_payments.bwh_payments.doctype.gateway_linked_account.test_gateway_linked_account import (
 	PayUSplitTestCase,
 	make_linked_account,
@@ -247,3 +247,89 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		split = get_split(payment_request)
 		self.assertEqual((split.status, split.gateway_status), ("Failed", "not_confirmed"))
 		sendmail.assert_called_once()
+
+
+def get_var8(index: int = -1) -> dict:
+	return StubPayUClient.created_refunds[index]["var8"]
+
+
+class TestSplitRefunds(PayUSplitTestCase):
+	def make_held_split(self, hold_days: int = 2):
+		payment_request = make_split_request(1000, 900, hold_days=hold_days)
+		pay(payment_request)
+		confirm_splits(payment_request.name)
+		payment_request.reload()
+		return payment_request
+
+	def settle(self, *refunds):
+		for refund in refunds:
+			StubPayUClient.set_refund_status(refund.refund_id, "SUCCESS")
+		frappe.get_doc("Gateway Payment Request", refunds[0].payment_request).update_pending_refunds()
+
+	def test_a_plain_payu_refund_keeps_its_random_token_and_no_var8(self):
+		payment_request = create_payment("Currency", "INR", 1000, "INR", PAYU_GATEWAY, **CUSTOMER)
+		pay(payment_request)
+
+		payment_request.create_refund(40)
+
+		self.assertNotIn("var8", StubPayUClient.created_refunds[0])
+		self.assertEqual(len(StubPayUClient.created_refunds[0]["var2"]), 20)
+
+	def test_partial_then_full_refund_reverse_the_split_exactly(self):
+		payment_request = self.make_held_split()
+		account_id = payment_request.splits[0].account_id
+
+		first = payment_request.create_refund(333.33)
+		second = payment_request.create_refund(666.67)
+
+		self.assertEqual(get_var8(0), {account_id: {"amount": "333.33", "aggregatorRefundAmount": "33.34"}})
+		self.assertEqual(get_var8(1), {account_id: {"amount": "666.67", "aggregatorRefundAmount": "66.66"}})
+		self.assertEqual(
+			[refund["var2"] for refund in StubPayUClient.created_refunds], [first.name, second.name]
+		)
+
+		self.settle(first, second)
+
+		split = get_split(payment_request)
+		self.assertEqual((split.reversed_amount, split.status), (900, "Reversed"))
+
+	def test_a_second_refund_counts_the_pending_first(self):
+		# With the first refund still Pending, the second must not take the first's share again: the payee
+		# would give back 1350 of a 900 split.
+		payment_request = self.make_held_split()
+		account_id = payment_request.splits[0].account_id
+
+		first = payment_request.create_refund(500)
+		second = payment_request.create_refund(500)
+
+		self.assertEqual(get_var8(1), {account_id: {"amount": "500.00", "aggregatorRefundAmount": "50.00"}})
+		taken = sum(
+			row["amount_minor"]
+			for refund in (first, second)
+			for row in frappe.parse_json(refund.split_refunds)
+		)
+		self.assertEqual(taken, 90000)
+
+		self.settle(first)
+		split = get_split(payment_request)
+		self.assertEqual((split.reversed_amount, split.status), (450, "Held"))
+
+	def test_a_failed_refund_frees_its_share(self):
+		payment_request = self.make_held_split()
+		StubPayUClient.refuse_next_refund()
+		with self.assertRaises(frappe.ValidationError):
+			payment_request.create_refund(500)
+
+		payment_request.create_refund(500)
+
+		self.assertEqual(get_var8()[payment_request.splits[0].account_id]["amount"], "500.00")
+
+	def test_a_refund_after_release_is_refused_without_a_gateway_call(self):
+		payment_request = self.make_held_split(hold_days=0)
+		self.assertEqual(payment_request.splits[0].status, "Settled")
+
+		with self.assertRaises(SplitAlreadySettledError):
+			payment_request.create_refund(100)
+
+		self.assertEqual(StubPayUClient.created_refunds, [])
+		self.assertFalse(frappe.db.exists("Gateway Refund", {"payment_request": payment_request.name}))

@@ -6,6 +6,7 @@ from frappe import _
 from bwh_payments.base_class import GatewayInfo, GatewayOption
 from bwh_payments.bwh_payments.doctype.gateway_payment_request.gateway_payment_request import (
 	GatewayPaymentRequest,
+	SplitAlreadySettledError,
 )
 from bwh_payments.bwh_payments.doctype.gateway_refund.gateway_refund import normalise_refund_status
 from bwh_payments.bwh_payments.utils import (
@@ -22,6 +23,7 @@ from bwh_payments.currency import from_minor_units, to_minor_units, validate_tra
 __all__ = [
 	"GatewayInfo",
 	"GatewayOption",
+	"SplitAlreadySettledError",
 	"create_payment",
 	"from_minor_units",
 	"get_gateway_options",

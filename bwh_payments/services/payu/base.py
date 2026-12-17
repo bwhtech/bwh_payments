@@ -58,8 +58,8 @@ class BasePayUClient(ABC):
 		"""An unknown txnid comes back with status `Not Found`, not as an error."""
 
 	@abstractmethod
-	def refund(self, mihpayid: str, token: str, amount: str) -> PayURefund:
-		"""Refund `amount` (a major-unit decimal string) of a captured payment."""
+	def refund(self, mihpayid: str, token: str, amount: str, split_refunds: dict | None = None) -> PayURefund:
+		"""Refund `amount` (a major-unit decimal string) of a captured payment. `split_refunds` is `var8`."""
 
 	@abstractmethod
 	def get_refund(self, request_id: str) -> PayURefund: ...

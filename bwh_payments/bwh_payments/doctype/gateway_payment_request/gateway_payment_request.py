@@ -1,6 +1,9 @@
 # Copyright (c) 2026, Build With Hussain and contributors
 # For license information, please see license.txt
 
+from collections import defaultdict
+from dataclasses import asdict
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
@@ -11,12 +14,17 @@ from frappe.utils.user import get_users_with_role
 from bwh_payments.base_class import CheckoutSession, RefundResult, SplitTransfer
 from bwh_payments.bwh_payments.checkout import get_return_url
 from bwh_payments.bwh_payments.utils import is_local_path, named_lock
-from bwh_payments.currency import get_minor_unit_exponent, to_minor_units
+from bwh_payments.currency import from_minor_units, get_minor_unit_exponent, to_minor_units
+from bwh_payments.splits import SplitRefund, SplitShare, allocate_refund
 
 REFUNDABLE_STATUSES = ("Paid", "Partially Refunded")
 WEBHOOK_WRITABLE_STATUSES = ("Paid", "Not Paid", "Cancelled", "Expired")
 # A split the gateway still does not list this long after the payment needs a person to look at it.
 SPLIT_CONFIRMATION_HOURS = 24
+
+
+class SplitAlreadySettledError(frappe.ValidationError):
+	"""A split was paid out to its payee, so the gateway can no longer take a refund back from it."""
 
 
 class GatewayPaymentRequest(Document):
@@ -333,6 +341,13 @@ class GatewayPaymentRequest(Document):
 		self, amount: float | None = None, reference: str | None = None, payment_entry: str | None = None
 	):
 		"""Refund `amount` (the whole remaining balance when None) and return the Gateway Refund."""
+		if not self.splits:
+			return self.refund_through_gateway(amount, reference, payment_entry)
+		# The same lock as the release, so a split cannot be paid out while a refund takes from it.
+		with named_lock(get_split_lock_name(self.name)):
+			return self.refund_through_gateway(amount, reference, payment_entry)
+
+	def refund_through_gateway(self, amount: float | None, reference: str | None, payment_entry: str | None):
 		self.lock_row()
 
 		if self.status not in REFUNDABLE_STATUSES:
@@ -362,6 +377,7 @@ class GatewayPaymentRequest(Document):
 				)
 			)
 
+		split_refunds = self.allocate_split_refund(amount) if self.splits else None
 		refund = frappe.get_doc(
 			{
 				"doctype": "Gateway Refund",
@@ -369,14 +385,19 @@ class GatewayPaymentRequest(Document):
 				"amount": amount,
 				"reference": reference,
 				"payment_entry": payment_entry,
+				"split_refunds": split_refunds and [asdict(split_refund) for split_refund in split_refunds],
 			}
 		).insert(ignore_permissions=True)
 		# Committed before the slow gateway call, which releases the row lock: from here the Pending
 		# refund holds its amount against any concurrent refund.
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
+		# Passed only with splits, so gateways without split support keep their signature.
+		split_arguments = {"reference": refund.name, "split_refunds": split_refunds} if self.splits else {}
 		try:
-			result = self.get_gateway_settings().refund_payment(self.order_ref, amount, self.currency_code)
+			result = self.get_gateway_settings().refund_payment(
+				self.order_ref, amount, self.currency_code, **split_arguments
+			)
 		except Exception as error:
 			refund.mark_failed(str(error))
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit
@@ -384,6 +405,49 @@ class GatewayPaymentRequest(Document):
 
 		refund.apply_gateway_result(RefundResult.model_validate(result or {}))
 		return refund
+
+	def allocate_split_refund(self, amount: float) -> list[SplitRefund]:
+		if any(split.status == "Settled" for split in self.splits):
+			raise SplitAlreadySettledError(
+				_("This payment was already paid out, so it cannot be refunded through {0}").format(
+					self.gateway
+				)
+			)
+
+		currency = self.currency_code
+		taken = self.get_split_taken()
+		shares = [
+			SplitShare(
+				name=split.name,
+				account_id=split.account_id,
+				transfer_id=split.transfer_id,
+				amount=to_minor_units(split.amount, currency),
+				taken=taken.get(split.name, 0),
+			)
+			for split in self.splits
+		]
+		refunded_before = to_minor_units(self.refund_amount, currency) + to_minor_units(
+			self.get_pending_refund_amount(), currency
+		)
+		return allocate_refund(
+			to_minor_units(self.amount, currency), refunded_before, to_minor_units(amount, currency), shares
+		)
+
+	def get_split_taken(self) -> dict[str, int]:
+		"""Each split's share of every Processed and Pending refund, in minor units. Failed ones dropped out."""
+		taken = defaultdict(int)
+		for split_refunds in frappe.get_all(
+			"Gateway Refund",
+			filters={
+				"payment_request": self.name,
+				"status": ["!=", "Failed"],
+				"split_refunds": ["is", "set"],
+			},
+			pluck="split_refunds",
+		):
+			for row in frappe.parse_json(split_refunds):
+				taken[row["split"]] += row["amount_minor"]
+		return taken
 
 	@frappe.whitelist()
 	def sync_refunds(self):
@@ -444,9 +508,21 @@ class GatewayPaymentRequest(Document):
 		self.lock_row()
 		precision = get_minor_unit_exponent(self.currency_code)
 		self.refund_amount = flt(flt(self.refund_amount, precision) + flt(refund.amount), precision)
+		self.add_reversed_splits(refund)
 		self.append_refund_id(refund.refund_id)
 		self.status = self.resolve_refund_status()
 		self.save(ignore_permissions=True)
+
+	def add_reversed_splits(self, refund):
+		if not refund.split_refunds:
+			return
+		splits = {split.name: split for split in self.splits}
+		for row in frappe.parse_json(refund.split_refunds):
+			split = splits[row["split"]]
+			reversed_minor = to_minor_units(split.reversed_amount, self.currency_code) + row["amount_minor"]
+			split.reversed_amount = from_minor_units(reversed_minor, self.currency_code)
+			if reversed_minor == to_minor_units(split.amount, self.currency_code):
+				split.status = "Reversed"
 
 	def get_refund_summary(self) -> dict:
 		return {"refund_amount": self.refund_amount, "status": self.status, "refund_id": self.refund_id}
