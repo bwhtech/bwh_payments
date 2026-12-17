@@ -7,7 +7,13 @@ from urllib.parse import urlencode
 import frappe
 from frappe import _
 
-from bwh_payments.services.payu.base import BasePayUClient, PayURefund, PayUTransaction
+from bwh_payments.services.payu.base import (
+	BasePayUClient,
+	PayUCommandResult,
+	PayURefund,
+	PayUSplitInfo,
+	PayUTransaction,
+)
 
 
 class StubPayUClient(BasePayUClient):
@@ -18,8 +24,12 @@ class StubPayUClient(BasePayUClient):
 	# PayU's own shape: var1 = mihpayid, var2 = token, var3 = amount.
 	created_refunds: ClassVar[list[dict]] = []
 	refund_error: ClassVar[str | None] = None
-	# The split ledger by mihpayid, in `get_split_info`'s shape plus the stub's own `status`.
+	# The splits PayU holds, by mihpayid, in `get_split_info`'s shape.
 	splits: ClassVar[dict[str, list[dict]]] = {}
+	# Accepted releases: var1 = mihpayid, var2 = child mid.
+	released: ClassVar[list[dict]] = []
+	release_error: ClassVar[str | None] = None
+	released_already: ClassVar[set[str]] = set()
 
 	@classmethod
 	def reset(cls):
@@ -28,6 +38,9 @@ class StubPayUClient(BasePayUClient):
 		cls.created_refunds = []
 		cls.refund_error = None
 		cls.splits = {}
+		cls.released = []
+		cls.release_error = None
+		cls.released_already = set()
 
 	@classmethod
 	def set_status(cls, txnid: str, unmappedstatus: str) -> str:
@@ -52,7 +65,6 @@ class StubPayUClient(BasePayUClient):
 					"aggregatorSubTxnId": split.get("aggregatorSubTxnId"),
 					"amount": split.get("aggregatorSubAmt"),
 					"splitType": "absolute",
-					"status": "held",
 				}
 				for merchant_key, split in split_request["splitInfo"].items()
 			]
@@ -76,6 +88,35 @@ class StubPayUClient(BasePayUClient):
 	@classmethod
 	def refuse_next_refund(cls, message: str = "Refund amount exceeds the captured amount"):
 		cls.refund_error = message
+
+	@classmethod
+	def fail_next_release(cls, message: str):
+		cls.release_error = message
+
+	@classmethod
+	def release_accepted_already(cls, mihpayid: str):
+		"""PayU released the payment's splits before we asked, e.g. on a retry whose answer was lost."""
+		cls.released_already.add(mihpayid)
+
+	@classmethod
+	def drop_split_info(cls, mihpayid: str):
+		"""PayU does not list the payment's splits yet."""
+		cls.splits.pop(mihpayid, None)
+
+	def get_split_info(self, mihpayid: str) -> PayUSplitInfo:
+		splits = self.splits.get(mihpayid)
+		if not splits:
+			return PayUSplitInfo(status="0", splits=[])
+		return PayUSplitInfo.model_validate({"status": "1", "splitStatus": "success", "splits": splits})
+
+	def release_settlement(self, mihpayid: str, child_mid: str) -> PayUCommandResult:
+		if message := self.release_error:
+			type(self).release_error = None
+			return PayUCommandResult(status="0", msg=message)
+		if mihpayid in self.released_already:
+			return PayUCommandResult(status="0", msg="Release request is already accepted")
+		self.released.append({"var1": mihpayid, "var2": child_mid})
+		return PayUCommandResult(status="1", msg="Release request accepted")
 
 	def verify_payment(self, txnid: str) -> PayUTransaction:
 		if txnid not in self.transactions:

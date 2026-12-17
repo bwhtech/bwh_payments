@@ -24,6 +24,7 @@ def make_linked_account(status: str = "Active", ref_docname: str = "INR", **fiel
 			"ref_docname": ref_docname,
 			"status": status,
 			"account_id": f"child_{frappe.generate_hash(length=8)}",
+			"gateway_reference": {"mid": str(frappe.utils.random_string(7))},
 			**fields,
 		}
 	).insert(ignore_permissions=True)

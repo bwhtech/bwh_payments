@@ -14,7 +14,13 @@ from frappe.utils import get_url
 from frappe.utils.data import flt
 from werkzeug.wrappers import Response
 
-from bwh_payments.base_class import CheckoutSession, PaymentGatewayBase, RefundResult, WebhookEvent
+from bwh_payments.base_class import (
+	CheckoutSession,
+	PaymentGatewayBase,
+	RefundResult,
+	SplitTransfer,
+	WebhookEvent,
+)
 from bwh_payments.bwh_payments.utils import add_reference_id, supports_currency
 from bwh_payments.currency import (
 	from_minor_units,
@@ -149,6 +155,39 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		fields["surl"] = get_url(f"{bounce}success")
 		fields["furl"] = get_url(f"{bounce}failure")
 		return (PAYU_TEST_CHECKOUT_URL if self.test_mode else PAYU_LIVE_CHECKOUT_URL), fields
+
+	def get_split_transfers(self, request) -> list[SplitTransfer]:
+		"""PayU holds a split until it is released, so every split PayU lists is Held."""
+		mihpayid = self.get_mihpayid(request)
+		if not mihpayid:
+			return []
+		info = self.get_client().get_split_info(mihpayid)
+		listed = {split.aggregatorSubTxnId for split in info.splits}
+		return [
+			SplitTransfer(
+				split=row.name, transfer_id=row.transfer_id, status="Held", gateway_status=info.splitStatus
+			)
+			for row in request.splits
+			if row.transfer_id in listed
+		]
+
+	def get_mihpayid(self, request) -> str | None:
+		return request.gateway_transaction_ref or self.get_transaction_ref(request.order_ref)
+
+	def release_split(self, request, split) -> SplitTransfer:
+		child_mid = frappe.parse_json(
+			frappe.db.get_value("Gateway Linked Account", split.linked_account, "gateway_reference") or "{}"
+		).get("mid")
+		result = self.get_client().release_settlement(self.get_mihpayid(request), str(child_mid or ""))
+		# PayU has no un-release, so an accepted release is final.
+		if str(result.status) != "1" and "already accepted" not in (result.msg or "").casefold():
+			frappe.throw(_("PayU did not release split {0}: {1}").format(split.name, result.msg))
+		return SplitTransfer(
+			split=split.name,
+			transfer_id=split.transfer_id,
+			status="Settled",
+			gateway_status="release_accepted",
+		)
 
 	def get_payment_status(self, session_id: str) -> str:
 		transaction = self.get_client().verify_payment(session_id)

@@ -4,7 +4,14 @@ import frappe
 from frappe import _
 from frappe.integrations.utils import create_request_log, make_post_request
 
-from bwh_payments.services.payu.base import BasePayUClient, PayURefund, PayUTransaction, payu_hash
+from bwh_payments.services.payu.base import (
+	BasePayUClient,
+	PayUCommandResult,
+	PayURefund,
+	PayUSplitInfo,
+	PayUTransaction,
+	payu_hash,
+)
 
 PAYU_TEST_URL = "https://test.payu.in/merchant/postservice.php?form=2"
 PAYU_LIVE_URL = "https://info.payu.in/merchant/postservice.php?form=2"
@@ -40,6 +47,12 @@ class LivePayUClient(BasePayUClient):
 			else []
 		)
 
+	def get_split_info(self, mihpayid: str) -> PayUSplitInfo:
+		return PayUSplitInfo.model_validate(self.post_command("get_split_info", mihpayid))
+
+	def release_settlement(self, mihpayid: str, child_mid: str) -> PayUCommandResult:
+		return PayUCommandResult.model_validate(self.post_command("release_settlement", mihpayid, child_mid))
+
 	def post_command(self, command: str, *variables: str) -> dict:
 		# Only var1 is hashed: sha512(key|command|var1|salt).
 		data = {
@@ -65,8 +78,9 @@ class LivePayUClient(BasePayUClient):
 			log_request(command, error="PayU returned a non-JSON body")
 			frappe.throw(_("PayU returned an unreadable response"))
 
-		# verify_payment answers status 0 for an unknown txnid, which only means not paid yet.
-		if str(response.get("status")) == "0" and command != "verify_payment":
+		# verify_payment answers status 0 for an unknown txnid, which only means not paid yet. A refused
+		# release_settlement can mean it was released already, which the controller reads from `msg`.
+		if str(response.get("status")) == "0" and command not in ("verify_payment", "release_settlement"):
 			# check_action_status puts the real reason ("No action status found") in place of the details.
 			details = list((response.get("transaction_details") or {}).values())
 			reason = details[0] if details and isinstance(details[0], str) else response.get("msg")

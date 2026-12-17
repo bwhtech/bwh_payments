@@ -4,15 +4,19 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils.data import add_to_date, cstr, flt, now_datetime
+from frappe.query_builder import DocType
+from frappe.utils.data import add_to_date, cstr, flt, get_datetime, now_datetime
+from frappe.utils.user import get_users_with_role
 
-from bwh_payments.base_class import CheckoutSession, RefundResult
+from bwh_payments.base_class import CheckoutSession, RefundResult, SplitTransfer
 from bwh_payments.bwh_payments.checkout import get_return_url
-from bwh_payments.bwh_payments.utils import is_local_path
+from bwh_payments.bwh_payments.utils import is_local_path, named_lock
 from bwh_payments.currency import get_minor_unit_exponent, to_minor_units
 
 REFUNDABLE_STATUSES = ("Paid", "Partially Refunded")
 WEBHOOK_WRITABLE_STATUSES = ("Paid", "Not Paid", "Cancelled", "Expired")
+# A split the gateway still does not list this long after the payment needs a person to look at it.
+SPLIT_CONFIRMATION_HOURS = 24
 
 
 class GatewayPaymentRequest(Document):
@@ -131,6 +135,14 @@ class GatewayPaymentRequest(Document):
 			frappe.get_doc(self.ref_doctype, self.ref_docname).run_method(
 				"on_payment_authorized", "Completed"
 			)
+			# After the commit: the gateway calls log through `create_request_log`, which commits, and that
+			# must not commit half of this save. It never blocks the payment either.
+			if self.splits:
+				frappe.enqueue(
+					"bwh_payments.bwh_payments.doctype.gateway_payment_request.gateway_payment_request.confirm_splits",
+					payment_request=self.name,
+					enqueue_after_commit=True,
+				)
 
 	def get_gateway_settings(self):
 		gateway_settings = frappe.get_cached_value(
@@ -225,6 +237,63 @@ class GatewayPaymentRequest(Document):
 		self.status = "Cancelled"
 		self.save(ignore_permissions=True)
 		return True
+
+	def update_splits(self):
+		"""Mark the splits the gateway now holds, fail the ones it never confirmed, and release the due ones."""
+		with named_lock(get_split_lock_name(self.name)):
+			self.reload()
+			settings = self.get_gateway_settings()
+			if any(split.status == "Pending" for split in self.splits):
+				self.apply_split_transfers(settings.get_split_transfers(self))
+				self.fail_unconfirmed_splits()
+
+			now = now_datetime()
+			for split in self.splits:
+				if split.status != "Held" or get_datetime(split.hold_until) > now:
+					continue
+				try:
+					self.apply_split_transfers([settings.release_split(self, split)])
+				except Exception:
+					# The next sync retries it; the other splits must not wait for this one.
+					frappe.clear_last_message()
+					frappe.log_error(
+						title=_("Could not release split {0}").format(split.name),
+						reference_doctype=self.doctype,
+						reference_name=self.name,
+					)
+
+	def apply_split_transfers(self, transfers: list):
+		rows = {split.name: split for split in self.splits}
+		for transfer in transfers:
+			if not transfer:
+				continue
+			transfer = SplitTransfer.model_validate(transfer)
+			if split := rows.get(transfer.split):
+				split.db_set({"status": transfer.status, "gateway_status": transfer.gateway_status})
+
+	def fail_unconfirmed_splits(self):
+		now = now_datetime()
+		failed = []
+		for split in self.splits:
+			if split.status != "Pending" or not split.hold_until:
+				continue
+			paid_at = add_to_date(get_datetime(split.hold_until), days=-split.hold_days)
+			if add_to_date(paid_at, hours=SPLIT_CONFIRMATION_HOURS) < now:
+				split.db_set({"status": "Failed", "gateway_status": "not_confirmed"})
+				failed.append(split.name)
+		if not failed:
+			return
+
+		title = _("{0} never confirmed the splits of {1}").format(self.gateway, self.name)
+		frappe.log_error(title=title, reference_doctype=self.doctype, reference_name=self.name)
+		frappe.sendmail(
+			recipients=get_users_with_role("System Manager"),
+			subject=title,
+			message=_(
+				"{0} has not confirmed splits {1} of payment request {2} {3} hours after the payment. Check the"
+				" payment on the gateway's dashboard."
+			).format(self.gateway, ", ".join(failed), self.name, SPLIT_CONFIRMATION_HOURS),
+		)
 
 	def get_unrefunded_amount(self) -> float:
 		precision = get_minor_unit_exponent(self.currency_code)
@@ -413,6 +482,40 @@ class GatewayPaymentRequest(Document):
 		self.last_webhook_event_id = event_id
 		self.save(ignore_permissions=True)
 		return True
+
+
+def get_split_lock_name(payment_request: str) -> str:
+	return f"bwh_split_{payment_request}"
+
+
+def confirm_splits(payment_request: str):
+	frappe.get_doc("Gateway Payment Request", payment_request).update_splits()
+
+
+def sync_splits():
+	"""Hourly: confirm Pending splits and release the Held ones that are due."""
+	split = DocType("Gateway Payment Split")
+	requests = (
+		frappe.qb.from_(split)
+		.select(split.parent)
+		.distinct()
+		.where(split.parenttype == "Gateway Payment Request")
+		# A checkout that was never paid keeps Pending splits with no hold_until for good.
+		.where(split.hold_until.isnotnull())
+		.where(
+			(split.status == "Pending") | ((split.status == "Held") & (split.hold_until <= now_datetime()))
+		)
+		.run(pluck=True)
+	)
+	for name in requests:
+		try:
+			confirm_splits(name)
+		except Exception:
+			frappe.log_error(
+				title=_("Could not sync the splits of {0}").format(name),
+				reference_doctype="Gateway Payment Request",
+				reference_name=name,
+			)
 
 
 def get_original_payment_entry(payment_entry: str | int) -> str:

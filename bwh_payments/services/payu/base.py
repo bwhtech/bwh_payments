@@ -1,6 +1,8 @@
 import hashlib
 from abc import ABC, abstractmethod
 
+from pydantic import Field
+
 from bwh_payments.services import GatewayModel
 
 
@@ -28,6 +30,26 @@ class PayURefund(GatewayModel):
 	action: str | None = None
 
 
+class PayUSplit(GatewayModel):
+	"""One payee's share in `get_split_info`."""
+
+	merchantKey: str | None = None
+	aggregatorSubTxnId: str | None = None
+	amount: str | None = None
+	splitType: str | None = None
+
+
+class PayUSplitInfo(GatewayModel):
+	status: str | None = None
+	splitStatus: str | None = None
+	splits: list[PayUSplit] = Field(default_factory=list)
+
+
+class PayUCommandResult(GatewayModel):
+	status: str | None = None
+	msg: str | None = None
+
+
 class BasePayUClient(ABC):
 	"""PayU's merchant postservice commands. A refused command raises `frappe.ValidationError`."""
 
@@ -45,3 +67,11 @@ class BasePayUClient(ABC):
 	@abstractmethod
 	def list_refunds(self, mihpayid: str) -> list[PayURefund]:
 		"""Every action PayU holds for a payment, its capture included."""
+
+	@abstractmethod
+	def get_split_info(self, mihpayid: str) -> PayUSplitInfo:
+		"""The splits PayU holds for a payment."""
+
+	@abstractmethod
+	def release_settlement(self, mihpayid: str, child_mid: str) -> PayUCommandResult:
+		"""Pay out a held split. A refusal comes back as status 0 with its reason in `msg`, not as an error."""
