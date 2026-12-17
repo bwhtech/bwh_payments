@@ -637,7 +637,40 @@ class TestSplitRefunds(PayUSplitTestCase):
 		self.assertFalse(frappe.db.exists("Gateway Refund", {"payment_request": payment_request.name}))
 
 
+LISTING = {
+	"child_merchants": {
+		"product_accounts": [
+			{
+				"uuid": "11f0-badd-c184cc6c-8834-02975f21d323",
+				"mid": 30949833,
+				"onboarding_completed": True,
+				"product_account_detail": {"pg_key": "zuHLVs"},
+			}
+		]
+	},
+	"total_childs": 1,
+}
+
+
 class TestLivePayUClient(IntegrationTestCase):
+	def client(self):
+		return LivePayUClient("key", "salt", test_mode=True)
+
+	def test_the_sub_account_listing_is_read_from_product_accounts(self):
+		with patch.object(LivePayUClient, "send", return_value=LISTING):
+			sub_account = self.client().get_sub_account("8000001", "30949833")
+			missing = self.client().get_sub_account("8000001", "30949834")
+
+		self.assertEqual((sub_account.onboarding_completed, sub_account.pg_key), (True, "zuHLVs"))
+		self.assertIsNone(missing)
+
+	def test_a_child_merchant_mid_may_come_back_as_a_number(self):
+		created = {"product_account": {"uuid": "11ec-d682", "mid": 20000012}}
+		with patch.object(LivePayUClient, "send", return_value=created):
+			child = self.client().create_child_merchant({})
+
+		self.assertEqual((child.uuid, child.mid), ("11ec-d682", "20000012"))
+
 	def test_postservice_calls_time_out(self):
 		with patch("bwh_payments.services.payu.live.make_post_request", return_value={"status": 1}) as post:
 			LivePayUClient("key", "salt", test_mode=True).release_settlement("403993715", "8000002")

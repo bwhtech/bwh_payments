@@ -112,9 +112,9 @@ class StubPayUClient(BasePayUClient):
 		cls, mid: str, onboarding_completed: bool, pg_key: str | None, rejection_reasons: list[dict]
 	):
 		cls.sub_accounts[mid] = PayUSubAccount(
+			mid=mid,
 			onboarding_completed=onboarding_completed,
 			pg_key=pg_key,
-			status="completed" if onboarding_completed else "pending",
 			rejection_reasons=rejection_reasons,
 		)
 
@@ -134,8 +134,9 @@ class StubPayUClient(BasePayUClient):
 		self.refuse_onboarding_call("bank")
 		self.bank_updates.append({"uuid": uuid, "bank": bank})
 
-	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount:
-		return self.sub_accounts.get(mid, PayUSubAccount(status="pending")).model_copy()
+	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount | None:
+		sub_account = self.sub_accounts.get(mid)
+		return sub_account and sub_account.model_copy()
 
 	def get_split_info(self, mihpayid: str) -> PayUSplitInfo:
 		splits = self.splits.get(mihpayid)

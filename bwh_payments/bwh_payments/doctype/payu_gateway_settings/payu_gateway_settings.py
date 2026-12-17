@@ -230,7 +230,8 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		)
 
 	def build_child_merchant(self, details: LinkedAccountDetails) -> dict:
-		return {
+		address = details.address
+		child = {
 			"product": "PayUBiz",
 			"merchant_type": "aggregator",
 			"aggregator_parent_mid": self.parent_mid,
@@ -243,9 +244,16 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 			"pancard_number": details.pan,
 			"pancard_name": details.legal_name,
 			"business_name": details.legal_name,
-			"gst_number": details.gstin,
-			"address": details.address.model_dump(),
+			"operating_address": {
+				"address_line": ", ".join(filter(None, (address.line1, address.line2))),
+				"city": address.city,
+				"state": address.state,
+				"pincode": address.postal_code,
+			},
 		}
+		if details.gstin:
+			child["gst_number"] = details.gstin
+		return child
 
 	def get_linked_account_state(self, account) -> LinkedAccountState | None:
 		reference = frappe.parse_json(account.gateway_reference or "{}")
@@ -255,7 +263,7 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 
 		sub_account = self.get_client().get_sub_account(self.parent_mid, reference["mid"])
 		# Missing from the listing tells nothing, so the status stays.
-		if not sub_account.status:
+		if not sub_account:
 			return None
 		# Splits go to the pg_key, so an account without one cannot be Active.
 		if sub_account.onboarding_completed and sub_account.pg_key:
@@ -266,7 +274,7 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 			status = "Pending"
 		return LinkedAccountState(
 			status=status,
-			gateway_status=sub_account.status,
+			gateway_status="onboarding_completed" if sub_account.onboarding_completed else "onboarding_pending",
 			account_id=sub_account.pg_key,
 			requirements=sub_account.rejection_reasons,
 		)

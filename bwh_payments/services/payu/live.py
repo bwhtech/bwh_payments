@@ -93,7 +93,7 @@ class LivePayUClient(BasePayUClient):
 			json={"product_account": {"bank_detail": bank}},
 		)
 
-	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount:
+	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount | None:
 		response = self.send(
 			"GET",
 			self.onboarding_url,
@@ -101,10 +101,11 @@ class LivePayUClient(BasePayUClient):
 			scope="fetch_child_merchants",
 			params={"search_term": "identifier", "search_text": mid},
 		)
-		accounts = response.get("sub_accounts") or []
-		account = accounts[0] if accounts else {}
-		pg_key = (account.get("product_account_detail") or {}).get("pg_key")
-		return PayUSubAccount.model_validate({**account, "pg_key": pg_key})
+		for account in (response.get("child_merchants") or {}).get("product_accounts") or []:
+			if str(account.get("mid")) == mid:
+				pg_key = (account.get("product_account_detail") or {}).get("pg_key")
+				return PayUSubAccount.model_validate({**account, "pg_key": pg_key})
+		return None
 
 	def get_hub_token(self, scope: str) -> str:
 		cache_key = f"bwh_payments:payu_hub_token:{self.hub_client_id}:{scope}"

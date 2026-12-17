@@ -21,7 +21,6 @@ from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_s
 	PAYU_GATEWAY,
 	configure_payu_gateway,
 )
-from bwh_payments.services.payu.base import PayUSubAccount
 from bwh_payments.services.payu.stub import StubPayUClient
 from bwh_payments.testing import without_commits
 from bwh_payments.tests.test_splits import ACCOUNT_DETAILS
@@ -93,6 +92,19 @@ class TestPayUOnboarding(PayUSplitTestCase):
 		self.assertEqual(
 			(account.status, get_linked_account(PAYU_GATEWAY, "Currency", "INR")), ("Pending", account.name)
 		)
+
+	def test_the_child_merchant_carries_the_operating_address_and_no_empty_gst_number(self):
+		submit()
+		submit_linked_account(PAYU_GATEWAY, "Currency", "USD", {**ACCOUNT_DETAILS, "gstin": "27ABCTE1234F1Z5"})
+
+		without_gst, with_gst = StubPayUClient.created_children
+		self.assertEqual(
+			without_gst["operating_address"],
+			{"address_line": "1 MG Road", "city": "Pune", "state": "MH", "pincode": "411001"},
+		)
+		self.assertNotIn("address", without_gst)
+		self.assertNotIn("gst_number", without_gst)
+		self.assertEqual(with_gst["gst_number"], "27ABCTE1234F1Z5")
 
 	def test_a_failed_bank_step_resumes_without_a_second_child(self):
 		StubPayUClient.fail_next_onboarding_call("bank")
@@ -207,7 +219,7 @@ class TestPayUOnboarding(PayUSplitTestCase):
 		account = submit()
 		account.db_set("status", "Active")
 
-		with patch.object(StubPayUClient, "get_sub_account", return_value=PayUSubAccount()):
+		with patch.object(StubPayUClient, "get_sub_account", return_value=None):
 			sync_linked_account(account.name)
 
 		self.assertEqual(account.reload().status, "Active")

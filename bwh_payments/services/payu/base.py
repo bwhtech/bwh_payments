@@ -54,9 +54,9 @@ class PayUChildMerchant(GatewayModel):
 class PayUSubAccount(GatewayModel):
 	"""A child merchant as PayU's sub-account listing shows it."""
 
+	mid: str | None = None
 	onboarding_completed: bool = False
 	pg_key: str | None = None
-	status: str | None = None
 	rejection_reasons: list[dict] = Field(default_factory=list)
 
 
@@ -87,7 +87,8 @@ class BasePayUClient(ABC):
 		"""Give a child merchant its payout bank account. PayU verifies it by penny drop."""
 
 	@abstractmethod
-	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount: ...
+	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount | None:
+		"""None when the listing does not show the child merchant."""
 
 	@abstractmethod
 	def get_split_info(self, mihpayid: str) -> PayUSplitInfo:
