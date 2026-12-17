@@ -203,7 +203,8 @@ def record_external_refund(
 
 
 def get_linked_account(gateway: str, ref_doctype: str, ref_docname: str) -> str | None:
-	"""The payee's newest account on `gateway` that is not Suspended. Only an Active one receives money."""
+	"""The payee's Active account on `gateway`, else its newest one that is not Suspended. Only an Active one
+	receives money."""
 	accounts = frappe.get_all(
 		"Gateway Linked Account",
 		filters={
@@ -212,11 +213,13 @@ def get_linked_account(gateway: str, ref_doctype: str, ref_docname: str) -> str 
 			"ref_docname": ref_docname,
 			"status": ["!=", "Suspended"],
 		},
+		fields=["name", "status"],
 		order_by="creation desc",
-		limit=1,
-		pluck="name",
 	)
-	return accounts[0] if accounts else None
+	for account in accounts:
+		if account.status == "Active":
+			return account.name
+	return accounts[0].name if accounts else None
 
 
 def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, details: dict):

@@ -66,6 +66,15 @@ class TestGatewayLinkedAccount(PayUSplitTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			make_linked_account("Active")
 
+	def test_the_active_account_comes_before_a_newer_pending_one(self):
+		active = make_linked_account("Active")
+		pending = make_linked_account("Pending")
+		make_linked_account("Suspended")
+
+		self.assertEqual(get_linked_account(PAYU_GATEWAY, "Currency", "INR"), active.name)
+		active.db_set("status", "Suspended")
+		self.assertEqual(get_linked_account(PAYU_GATEWAY, "Currency", "INR"), pending.name)
+
 	def test_an_active_account_needs_an_account_id(self):
 		with self.assertRaises(frappe.ValidationError):
 			make_linked_account("Active", account_id=None)
