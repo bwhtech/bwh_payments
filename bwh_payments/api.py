@@ -15,6 +15,7 @@ from bwh_payments.bwh_payments.utils import (
 	get_gateway_settings,
 	get_gateway_settings_doctypes,
 	get_split_gateways,
+	named_lock,
 	resolve_payment_mode,
 	supports_currency,
 	supports_splits,
@@ -232,21 +233,23 @@ def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, deta
 	if invalid:
 		frappe.throw(_("Invalid payee details: {0}").format(", ".join(invalid)))
 
-	if name := get_linked_account(gateway, ref_doctype, ref_docname):
-		account = frappe.get_doc("Gateway Linked Account", name)
-	else:
-		account = frappe.get_doc(
-			{
-				"doctype": "Gateway Linked Account",
-				"gateway": gateway,
-				"ref_doctype": ref_doctype,
-				"ref_docname": ref_docname,
-			}
-		).insert(ignore_permissions=True)
-		# Committed before the gateway call, so the ids each onboarding step returns have a row to land on.
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+	# Two submits at once would each create a child merchant.
+	with named_lock(f"bwh_linked_account:{gateway}:{ref_doctype}:{ref_docname}"):
+		if name := get_linked_account(gateway, ref_doctype, ref_docname):
+			account = frappe.get_doc("Gateway Linked Account", name)
+		else:
+			account = frappe.get_doc(
+				{
+					"doctype": "Gateway Linked Account",
+					"gateway": gateway,
+					"ref_doctype": ref_doctype,
+					"ref_docname": ref_docname,
+				}
+			).insert(ignore_permissions=True)
+			# Committed before the gateway call, so the ids each onboarding step returns have a row to land on.
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
-	get_gateway_settings(gateway).submit_linked_account(account, details)
+		get_gateway_settings(gateway).submit_linked_account(account, details)
 	account.reload()
 	account.update_from_gateway()
 	return account

@@ -205,25 +205,23 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		return SplitTransfer(split=split.name, status="Settled", gateway_status="release_accepted")
 
 	def submit_linked_account(self, account, details: LinkedAccountDetails) -> None:
-		"""Create the child merchant, then give it its bank account. Each step's ids are committed at once,
-		so a resubmission resumes where a failed one stopped instead of creating a second child."""
+		"""Create the child merchant once, then give it its bank account. The child's ids are committed at
+		once, so a resubmission reuses the child. The bank step runs every time, so corrected details reach
+		PayU after a failed penny drop."""
 		reference = frappe.parse_json(account.gateway_reference or "{}")
 		client = self.get_client()
 		if "uuid" not in reference:
 			child = client.create_child_merchant(self.build_child_merchant(details))
 			reference.update(uuid=child.uuid, mid=child.mid)
 			save_gateway_reference(account, reference)
-		if not reference.get("bank_updated"):
-			client.update_child_bank(
-				reference["uuid"],
-				{
-					"bank_account_number": details.bank_account_number,
-					"ifsc_code": details.ifsc_code,
-					"holder_name": details.beneficiary_name,
-				},
-			)
-			reference["bank_updated"] = 1
-			save_gateway_reference(account, reference)
+		client.update_child_bank(
+			reference["uuid"],
+			{
+				"bank_account_number": details.bank_account_number,
+				"ifsc_code": details.ifsc_code,
+				"holder_name": details.beneficiary_name,
+			},
+		)
 
 	def build_child_merchant(self, details: LinkedAccountDetails) -> dict:
 		return {
@@ -250,7 +248,11 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 			return None
 
 		sub_account = self.get_client().get_sub_account(self.parent_mid, reference["mid"])
-		if sub_account.onboarding_completed:
+		# Missing from the listing tells nothing, so the status stays.
+		if not sub_account.status:
+			return None
+		# Splits go to the pg_key, so an account without one cannot be Active.
+		if sub_account.onboarding_completed and sub_account.pg_key:
 			status = "Active"
 		elif sub_account.rejection_reasons:
 			status = "Needs Clarification"

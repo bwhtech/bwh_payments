@@ -21,6 +21,7 @@ from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_s
 	PAYU_GATEWAY,
 	configure_payu_gateway,
 )
+from bwh_payments.services.payu.base import PayUSubAccount
 from bwh_payments.services.payu.stub import StubPayUClient
 from bwh_payments.testing import without_commits
 from bwh_payments.tests.test_splits import ACCOUNT_DETAILS
@@ -157,3 +158,48 @@ class TestPayUOnboarding(PayUSplitTestCase):
 		get_sub_account.assert_not_called()
 		self.assertEqual(frappe.db.get_value("Gateway Linked Account", pending.name, "status"), "Pending")
 		self.assertEqual(frappe.db.get_value("Gateway Linked Account", active.name, "status"), "Active")
+
+	def test_corrected_bank_details_are_sent_again(self):
+		submit()
+		submit(ifsc_code="ICIC0000001")
+
+		self.assertEqual(len(StubPayUClient.created_children), 1)
+		self.assertEqual(
+			[update["bank"]["ifsc_code"] for update in StubPayUClient.bank_updates],
+			["HDFC0000001", "ICIC0000001"],
+		)
+
+	def test_onboarding_holds_the_payee_lock(self):
+		lock_free = []
+		create_child = StubPayUClient.create_child_merchant
+
+		def create_child_under_lock(client, payload):
+			lock_free.append(
+				frappe.db.sql(
+					"SELECT IS_FREE_LOCK(%s)", (f"bwh_linked_account:{PAYU_GATEWAY}:Currency:INR",)
+				)[0][0]
+			)
+			return create_child(client, payload)
+
+		with patch.object(StubPayUClient, "create_child_merchant", create_child_under_lock):
+			submit()
+
+		self.assertEqual(lock_free, [0])
+
+	def test_a_sub_account_missing_from_the_listing_keeps_its_status(self):
+		account = submit()
+		account.db_set("status", "Active")
+
+		with patch.object(StubPayUClient, "get_sub_account", return_value=PayUSubAccount()):
+			sync_linked_account(account.name)
+
+		self.assertEqual(account.reload().status, "Active")
+
+	def test_a_completed_sub_account_without_a_key_stays_pending(self):
+		account = submit()
+		mid = frappe.parse_json(account.gateway_reference)["mid"]
+		StubPayUClient.set_sub_account(mid, True, None, [])
+
+		sync_linked_accounts()
+
+		self.assertEqual(account.reload().status, "Pending")
