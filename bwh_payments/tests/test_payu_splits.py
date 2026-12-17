@@ -248,6 +248,21 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		self.assertEqual((split.status, split.gateway_status), ("Failed", "not_confirmed"))
 		sendmail.assert_called_once()
 
+	def test_a_split_payu_refuses_to_list_still_fails_after_24h(self):
+		payment_request = make_split_request(hold_days=2)
+		pay(payment_request)
+		refused = frappe.ValidationError("PayU rejected the request: no split found")
+
+		with (
+			patch.object(StubPayUClient, "get_split_info", side_effect=refused),
+			patch("frappe.sendmail") as sendmail,
+			self.freeze_time(add_to_date(now_datetime(), hours=25)),
+		):
+			sync_splits()
+
+		self.assertEqual(get_split(payment_request).status, "Failed")
+		sendmail.assert_called_once()
+
 
 def get_var8(index: int = -1) -> dict:
 	return StubPayUClient.created_refunds[index]["var8"]

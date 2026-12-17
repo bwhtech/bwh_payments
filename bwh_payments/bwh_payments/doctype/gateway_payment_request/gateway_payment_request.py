@@ -252,23 +252,28 @@ class GatewayPaymentRequest(Document):
 			self.reload()
 			settings = self.get_gateway_settings()
 			if any(split.status == "Pending" for split in self.splits):
-				self.apply_split_transfers(settings.get_split_transfers(self))
+				# A gateway that will not list the splits yet must not keep them from failing after a day.
+				self.try_split_call(
+					_("Could not read the splits of {0}").format(self.name), settings.get_split_transfers
+				)
 				self.fail_unconfirmed_splits()
 
 			now = now_datetime()
 			for split in self.splits:
-				if split.status != "Held" or get_datetime(split.hold_until) > now:
-					continue
-				try:
-					self.apply_split_transfers([settings.release_split(self, split)])
-				except Exception:
-					# The next sync retries it; the other splits must not wait for this one.
-					frappe.clear_last_message()
-					frappe.log_error(
-						title=_("Could not release split {0}").format(split.name),
-						reference_doctype=self.doctype,
-						reference_name=self.name,
+				if split.status == "Held" and get_datetime(split.hold_until) <= now:
+					# The next sync retries a failed release; the other splits must not wait for it.
+					self.try_split_call(
+						_("Could not release split {0}").format(split.name), settings.release_split, split
 					)
+
+	def try_split_call(self, title: str, method, *args):
+		try:
+			transfers = method(self, *args)
+		except Exception:
+			frappe.clear_last_message()
+			frappe.log_error(title=title, reference_doctype=self.doctype, reference_name=self.name)
+			return
+		self.apply_split_transfers(transfers if isinstance(transfers, list) else [transfers])
 
 	def apply_split_transfers(self, transfers: list):
 		rows = {split.name: split for split in self.splits}
