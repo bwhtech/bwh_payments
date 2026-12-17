@@ -82,7 +82,9 @@ class LivePayUClient(BasePayUClient):
 			scope="refer_child_merchant",
 			json={"product_account": payload},
 		)
-		return PayUChildMerchant.model_validate(response.get("product_account") or response)
+		return read_hub_answer(
+			lambda: PayUChildMerchant.model_validate(response.get("product_account") or response)
+		)
 
 	def update_child_bank(self, uuid: str, bank: dict) -> None:
 		self.send(
@@ -104,11 +106,11 @@ class LivePayUClient(BasePayUClient):
 		for account in (response.get("child_merchants") or {}).get("product_accounts") or []:
 			if str(account.get("mid")) == mid:
 				pg_key = (account.get("product_account_detail") or {}).get("pg_key")
-				return PayUSubAccount.model_validate({**account, "pg_key": pg_key})
+				return read_hub_answer(lambda: PayUSubAccount.model_validate({**account, "pg_key": pg_key}))
 		return None
 
 	def get_hub_token(self, scope: str) -> str:
-		cache_key = f"bwh_payments:payu_hub_token:{self.hub_client_id}:{scope}"
+		cache_key = f"bwh_payments:payu_hub_token:{self.hub_url}:{self.hub_client_id}:{scope}"
 		if token := frappe.cache.get_value(cache_key):
 			return token
 
@@ -123,10 +125,9 @@ class LivePayUClient(BasePayUClient):
 				"scope": scope,
 			},
 		)
-		frappe.cache.set_value(
-			cache_key, response["access_token"], expires_in_sec=max(int(response["expires_in"]) - 60, 1)
-		)
-		return response["access_token"]
+		token, expires_in = read_hub_answer(lambda: (response["access_token"], int(response["expires_in"])))
+		frappe.cache.set_value(cache_key, token, expires_in_sec=max(expires_in - 60, 1))
+		return token
 
 	def send(self, method: str, base_url: str, path: str, scope: str | None = None, **kwargs) -> dict:
 		"""A Hub call, with a token for `scope`.
@@ -188,6 +189,15 @@ class LivePayUClient(BasePayUClient):
 
 		log_request(command, output={"status": response.get("status"), "msg": response.get("msg")})
 		return response
+
+
+def read_hub_answer(read):
+	"""Run `read` on a Hub answer. A failure raises an error that holds none of the answer, which can carry
+	the payee's PAN and bank details."""
+	try:
+		return read()
+	except Exception:
+		raise frappe.ValidationError(_("PayU returned an unreadable response")) from None
 
 
 def get_details(response: dict, key: str) -> dict:

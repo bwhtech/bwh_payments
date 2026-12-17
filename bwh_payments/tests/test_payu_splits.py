@@ -703,6 +703,37 @@ class TestLivePayUClient(IntegrationTestCase):
 
 		self.assertEqual((child.uuid, child.mid), ("11ec-d682", "20000012"))
 
+	def test_an_unreadable_hub_answer_never_repeats_it(self):
+		cases = {
+			"child merchant": (
+				{"product_account": {"uuid": "11ec-d682", "pancard_number": "ABCTE1234F"}},
+				lambda client: client.create_child_merchant({}),
+			),
+			"token": (
+				{"error": "invalid_client ABCTE1234F"},
+				lambda client: client.get_hub_token("fetch_child_merchants"),
+			),
+		}
+		for case, (answer, call) in cases.items():
+			with (
+				self.subTest(case),
+				patch.object(LivePayUClient, "send", return_value=answer),
+				self.assertRaises(frappe.ValidationError) as raised,
+			):
+				call(self.client())
+			self.assertNotIn("ABCTE1234F", str(raised.exception))
+			self.assertIsNone(raised.exception.__cause__)
+			self.assertTrue(raised.exception.__suppress_context__)
+
+	def test_hub_tokens_are_cached_per_hub(self):
+		self.addCleanup(frappe.cache.delete_keys, "bwh_payments:payu_hub_token")
+		token = {"access_token": "token", "expires_in": 3600}
+		with patch.object(LivePayUClient, "send", return_value=token) as send:
+			LivePayUClient("key", "salt", test_mode=True, hub_client_id="client").get_hub_token("scope")
+			LivePayUClient("key", "salt", test_mode=False, hub_client_id="client").get_hub_token("scope")
+
+		self.assertEqual(send.call_count, 2)
+
 	def test_postservice_calls_time_out(self):
 		with patch("bwh_payments.services.payu.live.make_post_request", return_value={"status": 1}) as post:
 			LivePayUClient("key", "salt", test_mode=True).release_settlement("403993715", "8000002")
