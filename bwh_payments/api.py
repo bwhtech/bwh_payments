@@ -42,13 +42,22 @@ get_payment_gateways = get_available_payment_modes
 
 
 def create_payment(
-	ref_doctype: str, ref_docname: str, amount: float, currency: str, gateway: str, **fields
+	ref_doctype: str,
+	ref_docname: str,
+	amount: float,
+	currency: str,
+	gateway: str,
+	splits: list[dict] | None = None,
+	**fields,
 ) -> GatewayPaymentRequest:
 	"""Send the shopper to the returned request's `order_url`. The referenced document's
 	`on_payment_authorized(status)` runs once the payment is Paid.
 
 	With `redirect_to` (a path on this site), the gateway returns the shopper through
 	`checkout.return_from_gateway`, which confirms the payment before redirecting there.
+
+	`splits` pays shares to Active Gateway Linked Accounts: `{"linked_account", "amount", "hold_days"}`,
+	amounts in major units, held for `hold_days` after the payment.
 	"""
 	# The insert skips permissions, so user input must not reach status or the ledger.
 	allowed = ("company", "redirect_to")
@@ -63,6 +72,15 @@ def create_payment(
 			"amount": amount,
 			"currency_code": currency,
 			"gateway": gateway,
+			# Only these keys, so a caller cannot set a split's status or ledger.
+			"splits": [
+				{
+					"linked_account": split["linked_account"],
+					"amount": split["amount"],
+					"hold_days": split.get("hold_days", 0),
+				}
+				for split in splits or []
+			],
 			**fields,
 		}
 	).insert(ignore_permissions=True)

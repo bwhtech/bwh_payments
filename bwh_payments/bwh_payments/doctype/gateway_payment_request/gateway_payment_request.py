@@ -4,12 +4,12 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils.data import cstr, flt
+from frappe.utils.data import add_to_date, cstr, flt, now_datetime
 
 from bwh_payments.base_class import CheckoutSession, RefundResult
 from bwh_payments.bwh_payments.checkout import get_return_url
 from bwh_payments.bwh_payments.utils import is_local_path
-from bwh_payments.currency import get_minor_unit_exponent
+from bwh_payments.currency import get_minor_unit_exponent, to_minor_units
 
 REFUNDABLE_STATUSES = ("Paid", "Partially Refunded")
 WEBHOOK_WRITABLE_STATUSES = ("Paid", "Not Paid", "Cancelled", "Expired")
@@ -62,6 +62,7 @@ class GatewayPaymentRequest(Document):
 		self.validate_new_checkout_is_pending()
 		self.validate_redirect_to()
 		self.validate_amount_precision()
+		self.validate_splits()
 
 	def validate_redirect_to(self):
 		if self.redirect_to and not is_local_path(self.redirect_to):
@@ -86,11 +87,42 @@ class GatewayPaymentRequest(Document):
 			title=_("Currency Precision Too Low"),
 		)
 
+	def validate_splits(self):
+		if not self.splits or not self.is_new():
+			return
+
+		if self.currency_code.upper() not in self.get_gateway_settings().split_currencies():
+			frappe.throw(
+				_("{0} cannot split payments in {1}").format(frappe.bold(self.gateway), self.currency_code)
+			)
+		accounts = [split.linked_account for split in self.splits]
+		if len(set(accounts)) != len(accounts):
+			frappe.throw(_("Each linked account can take only one split of a payment"))
+		for split in self.splits:
+			if flt(split.amount) <= 0:
+				frappe.throw(_("Split amount must be greater than zero"))
+			account = frappe.db.get_value(
+				"Gateway Linked Account", split.linked_account, ["gateway", "status"]
+			)
+			if account != (self.gateway, "Active"):
+				frappe.throw(
+					_("{0} is not an Active linked account on {1}").format(
+						frappe.bold(split.linked_account), frappe.bold(self.gateway)
+					)
+				)
+		total = sum(to_minor_units(split.amount, self.currency_code) for split in self.splits)
+		if total > to_minor_units(self.amount, self.currency_code):
+			frappe.throw(_("Splits add up to more than the payment"))
+
 	def before_save(self):
 		if not self.order_ref:
 			self.create_session()
+			for split in self.splits:
+				split.transfer_id = f"{self.order_ref}-{split.idx}"
 		elif not self.is_new() and self.has_value_changed("status") and self.status == "Paid":
 			self.gateway_transaction_ref = self.gateway_transaction_ref or self.fetch_transaction_ref()
+			for split in self.splits:
+				split.hold_until = add_to_date(now_datetime(), days=split.hold_days)
 
 	def on_update(self):
 		# frappe/payments convention, so apps written for it settle orders unchanged.
