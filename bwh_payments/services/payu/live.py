@@ -23,7 +23,7 @@ PAYU_HUB_TEST_URL = "https://uat-accounts.payu.in"
 PAYU_HUB_LIVE_URL = "https://accounts.payu.in"
 PAYU_ONBOARDING_TEST_URL = "https://uat-onepayuonboarding.payu.in"
 PAYU_ONBOARDING_LIVE_URL = "https://onboarding.payu.in"
-HUB_TIMEOUT = 60
+PAYU_TIMEOUT = 30
 SETTINGS_DOCTYPE = "PayU Gateway Settings"
 
 
@@ -138,7 +138,7 @@ class LivePayUClient(BasePayUClient):
 		response = None
 		try:
 			response = get_request_session().request(
-				method, f"{base_url}{path}", timeout=HUB_TIMEOUT, **kwargs
+				method, f"{base_url}{path}", timeout=PAYU_TIMEOUT, **kwargs
 			)
 			response.raise_for_status()
 			body = response.json() if response.content else {}
@@ -160,7 +160,7 @@ class LivePayUClient(BasePayUClient):
 		data.update(named_variables)
 
 		try:
-			response = make_post_request(self.url, data=data)
+			response = make_post_request(self.url, data=data, timeout=PAYU_TIMEOUT)
 		except Exception as exception:
 			log_request(command, error=str(exception))
 			# Unanswered is not refused: a refund sent again under the same token is deduped by PayU.

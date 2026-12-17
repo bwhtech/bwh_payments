@@ -6,6 +6,7 @@ import json
 from unittest.mock import patch
 
 import frappe
+from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, get_datetime, now_datetime
 
 from bwh_payments.api import SplitAlreadySettledError, create_payment
@@ -23,6 +24,7 @@ from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_s
 	PAYU_SALT,
 )
 from bwh_payments.services import GatewayUnavailableError
+from bwh_payments.services.payu.live import LivePayUClient
 from bwh_payments.services.payu.stub import StubPayUClient, build_payment_event
 
 CUSTOMER = {
@@ -458,3 +460,11 @@ class TestSplitRefunds(PayUSplitTestCase):
 
 		self.assertEqual(StubPayUClient.created_refunds, [])
 		self.assertFalse(frappe.db.exists("Gateway Refund", {"payment_request": payment_request.name}))
+
+
+class TestLivePayUClient(IntegrationTestCase):
+	def test_postservice_calls_time_out(self):
+		with patch("bwh_payments.services.payu.live.make_post_request", return_value={"status": 1}) as post:
+			LivePayUClient("key", "salt", test_mode=True).release_settlement("403993715", "8000002")
+
+		self.assertTrue(post.call_args.kwargs.get("timeout"))
