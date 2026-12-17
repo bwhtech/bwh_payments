@@ -204,7 +204,20 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		child_mid = frappe.parse_json(
 			frappe.db.get_value("Gateway Linked Account", split.linked_account, "gateway_reference") or "{}"
 		).get("mid")
-		result = self.get_client().release_settlement(self.get_mihpayid(request), str(child_mid or ""))
+		if not child_mid:
+			frappe.throw(
+				_("{0} has no PayU child MID to release split {1} to").format(
+					split.linked_account, split.name
+				)
+			)
+		mihpayid = self.get_mihpayid(request)
+		if not mihpayid:
+			frappe.throw(
+				_("PayU has no captured payment for {0} to release split {1} from").format(
+					request.name, split.name
+				)
+			)
+		result = self.get_client().release_settlement(mihpayid, str(child_mid))
 		# PayU has no un-release, so an accepted release is final.
 		if str(result.status) != "1" and "already accepted" not in (result.msg or "").casefold():
 			frappe.throw(_("PayU did not release split {0}: {1}").format(split.name, result.msg))
@@ -217,7 +230,9 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		reference = frappe.parse_json(account.gateway_reference or "{}")
 		# Linked by hand from PayU's dashboard: onboarding it again would create a second child merchant.
 		if "uuid" not in reference and account.account_id:
-			frappe.throw(_("{0} was linked by hand on PayU and cannot be onboarded here").format(account.name))
+			frappe.throw(
+				_("{0} was linked by hand on PayU and cannot be onboarded here").format(account.name)
+			)
 		client = self.get_client()
 		if "uuid" not in reference:
 			child = client.create_child_merchant(self.build_child_merchant(details))
@@ -277,7 +292,9 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 			status = "Pending"
 		return LinkedAccountState(
 			status=status,
-			gateway_status="onboarding_completed" if sub_account.onboarding_completed else "onboarding_pending",
+			gateway_status="onboarding_completed"
+			if sub_account.onboarding_completed
+			else "onboarding_pending",
 			account_id=sub_account.pg_key,
 			requirements=sub_account.rejection_reasons,
 		)

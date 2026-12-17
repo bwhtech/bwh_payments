@@ -31,6 +31,8 @@ class GatewayLinkedAccount(Document):
 	def validate(self):
 		if self.is_new() and not get_gateway_settings(self.gateway).split_currencies():
 			frappe.throw(_("{0} cannot split payments").format(frappe.bold(self.gateway)))
+		if self.status == "Active" and not self.account_id:
+			frappe.throw(_("An Active linked account needs the payee's Account ID on the gateway"))
 		self.validate_one_active_account()
 
 	def validate_one_active_account(self):

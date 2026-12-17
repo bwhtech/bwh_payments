@@ -66,6 +66,10 @@ class TestGatewayLinkedAccount(PayUSplitTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			make_linked_account("Active")
 
+	def test_an_active_account_needs_an_account_id(self):
+		with self.assertRaises(frappe.ValidationError):
+			make_linked_account("Active", account_id=None)
+
 	def test_split_gateways_lists_only_split_capable_profiles(self):
 		self.assertEqual(get_split_gateways(), [PAYU_GATEWAY])
 		self.assertTrue(supports_splits(PAYU_GATEWAY, "inr"))
@@ -95,7 +99,9 @@ class TestPayUOnboarding(PayUSplitTestCase):
 
 	def test_the_child_merchant_carries_the_operating_address_and_no_empty_gst_number(self):
 		submit()
-		submit_linked_account(PAYU_GATEWAY, "Currency", "USD", {**ACCOUNT_DETAILS, "gstin": "27ABCTE1234F1Z5"})
+		submit_linked_account(
+			PAYU_GATEWAY, "Currency", "USD", {**ACCOUNT_DETAILS, "gstin": "27ABCTE1234F1Z5"}
+		)
 
 		without_gst, with_gst = StubPayUClient.created_children
 		self.assertEqual(

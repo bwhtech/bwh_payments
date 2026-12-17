@@ -73,6 +73,7 @@ class TestSplitRequest(PayUSplitTestCase):
 				"splits": [{"linked_account": account, "amount": 9}, {"linked_account": account, "amount": 9}]
 			},
 			"zero amount": {"splits": [{"linked_account": account, "amount": 0}]},
+			"under one paisa": {"splits": [{"linked_account": account, "amount": 0.004}]},
 			"pending account": {"splits": [{"linked_account": pending, "amount": 9}]},
 			"total over amount": {"splits": [{"linked_account": account, "amount": 1001}]},
 		}
@@ -293,7 +294,9 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		with patch.object(
 			frappe.db,
 			"commit",
-			side_effect=lambda: statuses.append(frappe.db.get_value("Gateway Payment Split", split, "status")),
+			side_effect=lambda: statuses.append(
+				frappe.db.get_value("Gateway Payment Split", split, "status")
+			),
 		):
 			update_splits(payment_request)
 
@@ -317,6 +320,29 @@ class TestSplitLifecycle(PayUSplitTestCase):
 
 		self.assertEqual(get_split(payment_request).status, "Held")
 		self.assertTrue(frappe.get_all("Error Log", {"reference_name": payment_request.name}))
+
+	def test_a_payee_without_a_child_mid_is_not_released(self):
+		account = make_linked_account(gateway_reference=None).name
+		payment_request = make_split_request(
+			splits=[{"linked_account": account, "amount": 900, "hold_days": 0}]
+		)
+		pay(payment_request)
+
+		update_splits(payment_request)
+
+		self.assertEqual(get_split(payment_request).status, "Held")
+		self.assertEqual(StubPayUClient.released, [])
+
+	def test_a_release_without_the_payu_id_is_refused(self):
+		payment_request = make_split_request(hold_days=0)
+		payment_request.gateway_transaction_ref = None
+
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_single("PayU Gateway Settings").release_split(
+				payment_request, payment_request.splits[0]
+			)
+
+		self.assertEqual(StubPayUClient.released, [])
 
 	def test_sync_ignores_splits_of_unpaid_requests(self):
 		make_split_request()
@@ -510,7 +536,9 @@ class TestSplitRefunds(PayUSplitTestCase):
 	def test_a_resent_split_refund_holds_the_split_lock(self):
 		payment_request = self.make_held_split()
 		with (
-			patch.object(StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")),
+			patch.object(
+				StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")
+			),
 			self.assertRaises(GatewayUnavailableError),
 		):
 			payment_request.create_refund(500)
@@ -524,7 +552,9 @@ class TestSplitRefunds(PayUSplitTestCase):
 	def test_a_resent_split_refund_payu_refuses_stays_pending_for_a_person(self):
 		payment_request = self.make_held_split()
 		with (
-			patch.object(StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")),
+			patch.object(
+				StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")
+			),
 			self.assertRaises(GatewayUnavailableError),
 		):
 			payment_request.create_refund(500)
@@ -608,7 +638,9 @@ class TestSplitRefunds(PayUSplitTestCase):
 		calls = []
 
 		with (
-			patch.object(GatewayPaymentRequest, "update_pending_refunds", lambda doc: calls.append("refunds")),
+			patch.object(
+				GatewayPaymentRequest, "update_pending_refunds", lambda doc: calls.append("refunds")
+			),
 			patch.object(GatewayPaymentRequest, "update_splits", lambda doc: calls.append("splits")),
 			self.freeze_time(add_to_date(now_datetime(), days=3)),
 		):

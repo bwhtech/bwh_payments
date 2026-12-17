@@ -112,7 +112,7 @@ class GatewayPaymentRequest(Document):
 		if len(set(accounts)) != len(accounts):
 			frappe.throw(_("Each linked account can take only one split of a payment"))
 		for split in self.splits:
-			if flt(split.amount) <= 0:
+			if to_minor_units(split.amount, self.currency_code) <= 0:
 				frappe.throw(_("Split amount must be greater than zero"))
 			account = frappe.db.get_value(
 				"Gateway Linked Account", split.linked_account, ["gateway", "status"]
