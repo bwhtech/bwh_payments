@@ -78,7 +78,6 @@ class SplitTransfer(GatewayResult):
 
 	# Gateway Payment Split row name.
 	split: str
-	transfer_id: str | None = None
 	status: Literal["Pending", "Held", "Settled", "Reversed", "Failed"]
 	gateway_status: str | None = None
 
@@ -203,9 +202,9 @@ class PaymentGatewayBase(ABC):
 		"""The gateway's view of the request's splits."""
 		return []
 
-	def release_split(self, request, split) -> SplitTransfer | None:
-		"""Pay out a Held split once its hold ends. None means the gateway releases it on its own."""
-		return None
+	def release_split(self, request, split) -> SplitTransfer:
+		"""Pay out a Held split once its hold ends."""
+		raise NotImplementedError
 
 	def submit_linked_account(self, account, details: LinkedAccountDetails) -> None:
 		"""Create or update the payee at the gateway, committing each id it returns at once."""

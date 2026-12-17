@@ -33,14 +33,10 @@ class PayURefund(GatewayModel):
 class PayUSplit(GatewayModel):
 	"""One payee's share in `get_split_info`."""
 
-	merchantKey: str | None = None
 	aggregatorSubTxnId: str | None = None
-	amount: str | None = None
-	splitType: str | None = None
 
 
 class PayUSplitInfo(GatewayModel):
-	status: str | None = None
 	splitStatus: str | None = None
 	splits: list[PayUSplit] = Field(default_factory=list)
 

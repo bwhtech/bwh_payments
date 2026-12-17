@@ -223,12 +223,11 @@ def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, deta
 
 	`details` (`LinkedAccountDetails`) go to the gateway only: they are never stored or logged.
 	"""
+	invalid = []
 	try:
 		details = LinkedAccountDetails.model_validate(details)
 	except pydantic.ValidationError as error:
 		invalid = sorted({".".join(str(part) for part in item["loc"]) for item in error.errors()})
-	else:
-		invalid = None
 	# Thrown outside the except block: pydantic's message repeats the values, PAN and bank details included.
 	if invalid:
 		frappe.throw(_("Invalid payee details: {0}").format(", ".join(invalid)))

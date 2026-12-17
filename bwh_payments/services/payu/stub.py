@@ -31,6 +31,7 @@ class StubPayUClient(BasePayUClient):
 	# Accepted releases: var1 = mihpayid, var2 = child mid.
 	released: ClassVar[list[dict]] = []
 	release_error: ClassVar[str | None] = None
+	# mihpayids PayU released before we asked, e.g. on a retry whose answer was lost.
 	released_already: ClassVar[set[str]] = set()
 	# Onboarding requests as sent: the child merchant payloads, and {"uuid", "bank"} per bank update.
 	created_children: ClassVar[list[dict]] = []
@@ -71,13 +72,8 @@ class StubPayUClient(BasePayUClient):
 		mihpayid = cls.set_status(txnid, "captured")
 		if split_request:
 			cls.splits[mihpayid] = [
-				{
-					"merchantKey": merchant_key,
-					"aggregatorSubTxnId": split.get("aggregatorSubTxnId"),
-					"amount": split.get("aggregatorSubAmt"),
-					"splitType": "absolute",
-				}
-				for merchant_key, split in split_request["splitInfo"].items()
+				{"aggregatorSubTxnId": split.get("aggregatorSubTxnId")}
+				for split in split_request["splitInfo"].values()
 			]
 		capture = PayURefund(
 			request_id=new_request_id(), status="SUCCESS", mihpayid=mihpayid, action="capture"
@@ -103,16 +99,6 @@ class StubPayUClient(BasePayUClient):
 	@classmethod
 	def fail_next_release(cls, message: str):
 		cls.release_error = message
-
-	@classmethod
-	def release_accepted_already(cls, mihpayid: str):
-		"""PayU released the payment's splits before we asked, e.g. on a retry whose answer was lost."""
-		cls.released_already.add(mihpayid)
-
-	@classmethod
-	def drop_split_info(cls, mihpayid: str):
-		"""PayU does not list the payment's splits yet."""
-		cls.splits.pop(mihpayid, None)
 
 	@classmethod
 	def fail_next_onboarding_call(cls, step: str):
@@ -152,8 +138,8 @@ class StubPayUClient(BasePayUClient):
 	def get_split_info(self, mihpayid: str) -> PayUSplitInfo:
 		splits = self.splits.get(mihpayid)
 		if not splits:
-			return PayUSplitInfo(status="0", splits=[])
-		return PayUSplitInfo.model_validate({"status": "1", "splitStatus": "success", "splits": splits})
+			return PayUSplitInfo()
+		return PayUSplitInfo.model_validate({"splitStatus": "success", "splits": splits})
 
 	def release_settlement(self, mihpayid: str, child_mid: str) -> PayUCommandResult:
 		if message := self.release_error:

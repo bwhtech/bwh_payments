@@ -59,20 +59,17 @@ def configure_test_gateway(name: str = TEST_GATEWAY) -> str:
 
 	The site's own Razorpay settings come back when the test process exits.
 	"""
-	keep_site_settings(SETTINGS)
-	settings = frappe.get_single(SETTINGS)
-	settings.update(
+	return configure_gateway(
+		name,
+		SETTINGS,
 		{
 			"key_id": "rzp_test_bwh_payments",
 			"key_secret": "rzp_test_bwh_payments_secret",
 			"webhook_secret": WEBHOOK_SECRET,
 			"currency": "INR",
 			"success_url": "/",
-		}
+		},
 	)
-	settings.save(ignore_permissions=True)
-	add_test_profile(name, SETTINGS)
-	return name
 
 
 def configure_split_test_gateway(name: str = SPLIT_TEST_GATEWAY) -> str:
@@ -80,9 +77,9 @@ def configure_split_test_gateway(name: str = SPLIT_TEST_GATEWAY) -> str:
 
 	The site's own PayU settings come back when the test process exits.
 	"""
-	keep_site_settings(SPLIT_SETTINGS)
-	settings = frappe.get_single(SPLIT_SETTINGS)
-	settings.update(
+	return configure_gateway(
+		name,
+		SPLIT_SETTINGS,
 		{
 			"enabled": 1,
 			"test_mode": 1,
@@ -91,18 +88,25 @@ def configure_split_test_gateway(name: str = SPLIT_TEST_GATEWAY) -> str:
 			"merchant_salt": "bwh_payments_test_salt",
 			"success_url": "/",
 			"failure_url": "/",
-		}
+		},
 	)
+
+
+def configure_gateway(name: str, settings_doctype: str, values: dict) -> str:
+	keep_site_settings(settings_doctype)
+	settings = frappe.get_single(settings_doctype)
+	settings.update(values)
 	settings.save(ignore_permissions=True)
-	add_test_profile(name, SPLIT_SETTINGS)
-	return name
-
-
-def add_test_profile(name: str, settings: str):
 	if not frappe.db.exists("Payment Gateway Profile", name):
 		frappe.get_doc(
-			{"doctype": "Payment Gateway Profile", "name": name, "gateway_settings": settings, "enabled": 1}
+			{
+				"doctype": "Payment Gateway Profile",
+				"name": name,
+				"gateway_settings": settings_doctype,
+				"enabled": 1,
+			}
 		).insert(ignore_permissions=True)
+	return name
 
 
 def create_test_linked_account(

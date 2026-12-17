@@ -186,9 +186,7 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		info = self.get_client().get_split_info(mihpayid)
 		listed = {split.aggregatorSubTxnId for split in info.splits}
 		return [
-			SplitTransfer(
-				split=row.name, transfer_id=row.transfer_id, status="Held", gateway_status=info.splitStatus
-			)
+			SplitTransfer(split=row.name, status="Held", gateway_status=info.splitStatus)
 			for row in request.splits
 			if row.transfer_id in listed
 		]
@@ -204,12 +202,7 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		# PayU has no un-release, so an accepted release is final.
 		if str(result.status) != "1" and "already accepted" not in (result.msg or "").casefold():
 			frappe.throw(_("PayU did not release split {0}: {1}").format(split.name, result.msg))
-		return SplitTransfer(
-			split=split.name,
-			transfer_id=split.transfer_id,
-			status="Settled",
-			gateway_status="release_accepted",
-		)
+		return SplitTransfer(split=split.name, status="Settled", gateway_status="release_accepted")
 
 	def submit_linked_account(self, account, details: LinkedAccountDetails) -> None:
 		"""Create the child merchant, then give it its bank account. Each step's ids are committed at once,

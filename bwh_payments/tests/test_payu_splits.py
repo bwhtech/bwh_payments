@@ -15,7 +15,6 @@ from bwh_payments.bwh_payments.doctype.gateway_linked_account.test_gateway_linke
 )
 from bwh_payments.bwh_payments.doctype.gateway_payment_request.gateway_payment_request import (
 	GatewayPaymentRequest,
-	confirm_splits,
 	sync_splits,
 )
 from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_settings import (
@@ -136,6 +135,10 @@ class TestPayUSplitCheckout(PayUSplitTestCase):
 		self.assertEqual(event.status, "Paid")
 
 
+def update_splits(payment_request):
+	frappe.get_doc("Gateway Payment Request", payment_request.name).update_splits()
+
+
 def get_split(payment_request):
 	payment_request.reload()
 	return payment_request.splits[0]
@@ -145,28 +148,26 @@ class TestSplitLifecycle(PayUSplitTestCase):
 	def test_paying_enqueues_the_split_confirmation(self):
 		payment_request = make_split_request()
 
-		with patch("frappe.enqueue") as enqueue:
+		with patch("frappe.enqueue_doc") as enqueue_doc:
 			pay(payment_request)
 
-		enqueue.assert_called_once_with(
-			"bwh_payments.bwh_payments.doctype.gateway_payment_request.gateway_payment_request.confirm_splits",
-			payment_request=payment_request.name,
-			enqueue_after_commit=True,
+		enqueue_doc.assert_called_once_with(
+			"Gateway Payment Request", payment_request.name, "update_splits", enqueue_after_commit=True
 		)
 
 	def test_a_request_without_splits_enqueues_nothing(self):
 		payment_request = create_payment("Currency", "INR", 1000, "INR", PAYU_GATEWAY, **CUSTOMER)
 
-		with patch("frappe.enqueue") as enqueue:
+		with patch("frappe.enqueue_doc") as enqueue_doc:
 			pay(payment_request)
 
-		enqueue.assert_not_called()
+		enqueue_doc.assert_not_called()
 
 	def test_confirm_marks_the_split_held_and_keeps_it_until_due(self):
 		payment_request = make_split_request(hold_days=2)
 		pay(payment_request)
 
-		confirm_splits(payment_request.name)
+		update_splits(payment_request)
 
 		self.assertEqual(get_split(payment_request).status, "Held")
 		self.assertEqual(StubPayUClient.released, [])
@@ -175,7 +176,7 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		payment_request = make_split_request(hold_days=0)
 		mihpayid = pay(payment_request)
 
-		confirm_splits(payment_request.name)
+		update_splits(payment_request)
 
 		split = get_split(payment_request)
 		mid = frappe.parse_json(
@@ -189,7 +190,7 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		pay(payment_request)
 		StubPayUClient.fail_next_release("Release could not be processed")
 
-		confirm_splits(payment_request.name)
+		update_splits(payment_request)
 		self.assertEqual(get_split(payment_request).status, "Held")
 
 		sync_splits()
@@ -198,7 +199,7 @@ class TestSplitLifecycle(PayUSplitTestCase):
 	def test_sync_releases_a_due_split(self):
 		payment_request = make_split_request(hold_days=2)
 		pay(payment_request)
-		confirm_splits(payment_request.name)
+		update_splits(payment_request)
 
 		sync_splits()
 		self.assertEqual(get_split(payment_request).status, "Held")
@@ -209,9 +210,9 @@ class TestSplitLifecycle(PayUSplitTestCase):
 
 	def test_already_accepted_counts_as_settled(self):
 		payment_request = make_split_request(hold_days=0)
-		StubPayUClient.release_accepted_already(pay(payment_request))
+		StubPayUClient.released_already.add(pay(payment_request))
 
-		confirm_splits(payment_request.name)
+		update_splits(payment_request)
 
 		split = get_split(payment_request)
 		self.assertEqual((split.status, split.gateway_status), ("Settled", "release_accepted"))
@@ -221,7 +222,7 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		pay(payment_request)
 		StubPayUClient.fail_next_release("Invalid child merchant")
 
-		confirm_splits(payment_request.name)
+		update_splits(payment_request)
 
 		self.assertEqual(get_split(payment_request).status, "Held")
 		self.assertTrue(frappe.get_all("Error Log", {"reference_name": payment_request.name}))
@@ -236,8 +237,8 @@ class TestSplitLifecycle(PayUSplitTestCase):
 
 	def test_a_split_unconfirmed_after_24h_fails_and_alerts_once(self):
 		payment_request = make_split_request(hold_days=2)
-		StubPayUClient.drop_split_info(pay(payment_request))
-		confirm_splits(payment_request.name)
+		StubPayUClient.splits.pop(pay(payment_request))
+		update_splits(payment_request)
 		self.assertEqual(get_split(payment_request).status, "Pending")
 
 		with patch("frappe.sendmail") as sendmail, self.freeze_time(add_to_date(now_datetime(), hours=25)):
@@ -272,7 +273,7 @@ class TestSplitRefunds(PayUSplitTestCase):
 	def make_held_split(self, hold_days: int = 2):
 		payment_request = make_split_request(1000, 900, hold_days=hold_days)
 		pay(payment_request)
-		confirm_splits(payment_request.name)
+		update_splits(payment_request)
 		payment_request.reload()
 		return payment_request
 

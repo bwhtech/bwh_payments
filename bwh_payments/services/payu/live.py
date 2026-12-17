@@ -18,8 +18,10 @@ from bwh_payments.services.payu.base import (
 
 PAYU_TEST_URL = "https://test.payu.in/merchant/postservice.php?form=2"
 PAYU_LIVE_URL = "https://info.payu.in/merchant/postservice.php?form=2"
-PAYU_HUB_URLS = {True: "https://uat-accounts.payu.in", False: "https://accounts.payu.in"}
-PAYU_ONBOARDING_URLS = {True: "https://uat-onepayuonboarding.payu.in", False: "https://onboarding.payu.in"}
+PAYU_HUB_TEST_URL = "https://uat-accounts.payu.in"
+PAYU_HUB_LIVE_URL = "https://accounts.payu.in"
+PAYU_ONBOARDING_TEST_URL = "https://uat-onepayuonboarding.payu.in"
+PAYU_ONBOARDING_LIVE_URL = "https://onboarding.payu.in"
 HUB_TIMEOUT = 60
 SETTINGS_DOCTYPE = "PayU Gateway Settings"
 
@@ -36,8 +38,8 @@ class LivePayUClient(BasePayUClient):
 		self.key = key
 		self.salt = salt
 		self.url = PAYU_TEST_URL if test_mode else PAYU_LIVE_URL
-		self.hub_url = PAYU_HUB_URLS[bool(test_mode)]
-		self.onboarding_url = PAYU_ONBOARDING_URLS[bool(test_mode)]
+		self.hub_url = PAYU_HUB_TEST_URL if test_mode else PAYU_HUB_LIVE_URL
+		self.onboarding_url = PAYU_ONBOARDING_TEST_URL if test_mode else PAYU_ONBOARDING_LIVE_URL
 		self.hub_client_id = hub_client_id
 		self.hub_client_secret = hub_client_secret
 
@@ -72,24 +74,30 @@ class LivePayUClient(BasePayUClient):
 		return PayUCommandResult.model_validate(self.post_command("release_settlement", mihpayid, child_mid))
 
 	def create_child_merchant(self, payload: dict) -> PayUChildMerchant:
-		response = self.hub_request(
-			"POST", "/api/v3/product_accounts", "refer_child_merchant", json={"product_account": payload}
+		response = self.send(
+			"POST",
+			self.onboarding_url,
+			"/api/v3/product_accounts",
+			scope="refer_child_merchant",
+			json={"product_account": payload},
 		)
 		return PayUChildMerchant.model_validate(response.get("product_account") or response)
 
 	def update_child_bank(self, uuid: str, bank: dict) -> None:
-		self.hub_request(
+		self.send(
 			"PUT",
+			self.onboarding_url,
 			f"/api/v3/product_accounts/{uuid}",
-			"refer_child_merchant",
+			scope="refer_child_merchant",
 			json={"product_account": {"bank_detail": bank}},
 		)
 
 	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount:
-		response = self.hub_request(
+		response = self.send(
 			"GET",
+			self.onboarding_url,
 			f"/api/v3/product_accounts/{parent_mid}/sub_accounts",
-			"fetch_child_merchants",
+			scope="fetch_child_merchants",
 			params={"search_term": "identifier", "search_text": mid},
 		)
 		accounts = response.get("sub_accounts") or []
@@ -104,7 +112,7 @@ class LivePayUClient(BasePayUClient):
 
 		response = self.send(
 			"POST",
-			f"{self.hub_url}/oauth/token",
+			self.hub_url,
 			"/oauth/token",
 			data={
 				"grant_type": "client_credentials",
@@ -118,23 +126,26 @@ class LivePayUClient(BasePayUClient):
 		)
 		return response["access_token"]
 
-	def hub_request(self, method: str, path: str, scope: str, **kwargs) -> dict:
-		headers = {"Authorization": f"Bearer {self.get_hub_token(scope)}"}
-		return self.send(method, f"{self.onboarding_url}{path}", path, headers=headers, **kwargs)
+	def send(self, method: str, base_url: str, path: str, scope: str | None = None, **kwargs) -> dict:
+		"""A Hub call, with a token for `scope`.
 
-	def send(self, method: str, url: str, endpoint: str, **kwargs) -> dict:
-		# Not make_request: on a failure it logs a traceback whose variables hold the payee's PAN and bank
-		# details. Only the endpoint and the HTTP status are logged here.
+		Not make_request: on a failure it logs a traceback whose variables hold the payee's PAN and bank
+		details. Only the path and the HTTP status are logged here.
+		"""
+		if scope:
+			kwargs["headers"] = {"Authorization": f"Bearer {self.get_hub_token(scope)}"}
 		response = None
 		try:
-			response = get_request_session().request(method, url, timeout=HUB_TIMEOUT, **kwargs)
+			response = get_request_session().request(
+				method, f"{base_url}{path}", timeout=HUB_TIMEOUT, **kwargs
+			)
 			response.raise_for_status()
 			body = response.json() if response.content else {}
 		except Exception as exception:
 			status = response.status_code if response is not None else type(exception).__name__
-			log_request(None, endpoint=endpoint, error=f"HTTP {status}")
-			frappe.throw(_("PayU rejected the request: {0}").format(_("unknown error")))
-		log_request(None, endpoint=endpoint, output={"status": response.status_code})
+			log_request(None, endpoint=path, error=f"HTTP {status}")
+			frappe.throw(_("PayU rejected the request"))
+		log_request(None, endpoint=path, output={"status": response.status_code})
 		return body if isinstance(body, dict) else {}
 
 	def post_command(self, command: str, *variables: str, **named_variables: str) -> dict:
