@@ -23,7 +23,6 @@ class GatewayPaymentSplit(Document):
 		parent: DF.Data
 		parentfield: DF.Data
 		parenttype: DF.Data
-		reversed_amount: DF.Currency
-		status: DF.Literal["Pending", "Held", "Settled", "Reversed", "Failed"]
+		status: DF.Literal["Pending", "Held", "Settled", "Failed"]
 		transfer_id: DF.Data | None
 	# end: auto-generated types

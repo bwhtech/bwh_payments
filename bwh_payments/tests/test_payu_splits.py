@@ -306,8 +306,9 @@ class TestSplitRefunds(PayUSplitTestCase):
 
 		self.settle(first, second)
 
-		split = get_split(payment_request)
-		self.assertEqual((split.reversed_amount, split.status), (900, "Reversed"))
+		payment_request.reload()
+		self.assertEqual(payment_request.status, "Refunded")
+		self.assertEqual(payment_request.get_split_taken(), {payment_request.splits[0].name: 90000})
 
 	def test_a_second_refund_counts_the_pending_first(self):
 		# With the first refund still Pending, the second must not take the first's share again: the payee
@@ -327,8 +328,7 @@ class TestSplitRefunds(PayUSplitTestCase):
 		self.assertEqual(taken, 90000)
 
 		self.settle(first)
-		split = get_split(payment_request)
-		self.assertEqual((split.reversed_amount, split.status), (450, "Held"))
+		self.assertEqual(get_split(payment_request).status, "Held")
 
 	def test_a_failed_refund_frees_its_share(self):
 		payment_request = self.make_held_split()

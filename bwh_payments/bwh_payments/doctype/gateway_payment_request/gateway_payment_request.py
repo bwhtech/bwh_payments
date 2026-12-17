@@ -14,7 +14,7 @@ from frappe.utils.user import get_users_with_role
 from bwh_payments.base_class import CheckoutSession, RefundResult, SplitTransfer
 from bwh_payments.bwh_payments.checkout import get_return_url
 from bwh_payments.bwh_payments.utils import is_local_path, named_lock
-from bwh_payments.currency import from_minor_units, get_minor_unit_exponent, to_minor_units
+from bwh_payments.currency import get_minor_unit_exponent, to_minor_units
 from bwh_payments.splits import SplitRefund, allocate_refund
 
 REFUNDABLE_STATUSES = ("Paid", "Partially Refunded")
@@ -499,21 +499,9 @@ class GatewayPaymentRequest(Document):
 		self.lock_row()
 		precision = get_minor_unit_exponent(self.currency_code)
 		self.refund_amount = flt(flt(self.refund_amount, precision) + flt(refund.amount), precision)
-		self.add_reversed_splits(refund)
 		self.append_refund_id(refund.refund_id)
 		self.status = self.resolve_refund_status()
 		self.save(ignore_permissions=True)
-
-	def add_reversed_splits(self, refund):
-		if not refund.split_refunds:
-			return
-		splits = {split.name: split for split in self.splits}
-		for row in frappe.parse_json(refund.split_refunds):
-			split = splits[row["split"]]
-			reversed_minor = to_minor_units(split.reversed_amount, self.currency_code) + row["amount_minor"]
-			split.reversed_amount = from_minor_units(reversed_minor, self.currency_code)
-			if reversed_minor == to_minor_units(split.amount, self.currency_code):
-				split.status = "Reversed"
 
 	def get_refund_summary(self) -> dict:
 		return {"refund_amount": self.refund_amount, "status": self.status, "refund_id": self.refund_id}

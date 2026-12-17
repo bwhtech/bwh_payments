@@ -78,7 +78,7 @@ class SplitTransfer(GatewayResult):
 
 	# Gateway Payment Split row name.
 	split: str
-	status: Literal["Pending", "Held", "Settled", "Reversed", "Failed"]
+	status: Literal["Pending", "Held", "Settled", "Failed"]
 	gateway_status: str | None = None
 
 

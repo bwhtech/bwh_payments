@@ -10,7 +10,6 @@
   "linked_account",
   "account_id",
   "amount",
-  "reversed_amount",
   "hold_days",
   "hold_until",
   "transfer_id",
@@ -42,13 +41,6 @@
    "read_only": 1
   },
   {
-   "fieldname": "reversed_amount",
-   "fieldtype": "Currency",
-   "in_list_view": 1,
-   "label": "Reversed Amount",
-   "read_only": 1
-  },
-  {
    "default": "0",
    "fieldname": "hold_days",
    "fieldtype": "Int",
@@ -76,7 +68,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Status",
-   "options": "Pending\nHeld\nSettled\nReversed\nFailed",
+   "options": "Pending\nHeld\nSettled\nFailed",
    "read_only": 1,
    "search_index": 1
   },

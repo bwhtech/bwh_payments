@@ -122,9 +122,9 @@ class TestSplitTestHelpers(IntegrationTestCase):
 
 		testing.send_refund_webhook(gateway_refund.name, "Processed")
 
-		payment_request.reload()
-		self.assertEqual(frappe.db.get_value("Gateway Refund", gateway_refund.name, "status"), "Processed")
-		self.assertEqual(flt(payment_request.splits[0].reversed_amount), 450)
+		gateway_refund.reload()
+		self.assertEqual(gateway_refund.status, "Processed")
+		self.assertEqual(frappe.parse_json(gateway_refund.split_refunds)[0]["amount_minor"], 45000)
 
 	def test_a_refused_split_refund_raises(self):
 		payment_request = self.make_split_payment()
