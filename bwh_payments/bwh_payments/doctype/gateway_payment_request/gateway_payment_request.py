@@ -412,7 +412,7 @@ class GatewayPaymentRequest(Document):
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 		return self.send_refund(refund, split_refunds)
 
-	def send_refund(self, refund, split_refunds: list[SplitRefund] | None):
+	def send_refund(self, refund, split_refunds: list[SplitRefund] | None, resend: bool = False):
 		# Passed only with splits, so gateways without split support keep their signature.
 		split_arguments = {"reference": refund.name, "split_refunds": split_refunds} if split_refunds else {}
 		try:
@@ -422,7 +422,7 @@ class GatewayPaymentRequest(Document):
 		except Exception as error:
 			# The gateway may have taken a split refund it did not answer for. It stays Pending, holding its
 			# share, and is sent again under the same name, which PayU dedupes as `var2`.
-			if not (split_refunds and isinstance(error, GatewayUnavailableError)):
+			if not (split_refunds and (resend or isinstance(error, GatewayUnavailableError))):
 				refund.mark_failed(str(error))
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit
 			raise
@@ -513,12 +513,30 @@ class GatewayPaymentRequest(Document):
 					"status": "Pending",
 					"refund_id": ["is", "not set"],
 					"split_refunds": ["is", "set"],
+					"error": ["is", "not set"],
 				},
 				pluck="name",
 			):
 				refund = frappe.get_doc("Gateway Refund", name)
 				split_refunds = [SplitRefund(**row) for row in frappe.parse_json(refund.split_refunds)]
-				self.send_refund(refund, split_refunds)
+				try:
+					self.send_refund(refund, split_refunds, resend=True)
+				except GatewayUnavailableError:
+					raise
+				except Exception as error:
+					self.hold_refused_resend(refund, error)
+
+	def hold_refused_resend(self, refund, error: Exception):
+		"""PayU may have taken the first send and now refuses the same `var2` again. Failing the refund would
+		free its share for a second refund, so it stays Pending, is not sent again, and waits for a person."""
+		frappe.clear_last_message()
+		refund.db_set("error", str(error))
+		frappe.log_error(
+			title=_("Split refund {0} was refused when sent again").format(refund.name),
+			message=str(error),
+			reference_doctype=refund.doctype,
+			reference_name=refund.name,
+		)
 
 	def record_unknown_refunds(self, settings):
 		"""Record refunds raised outside this app whose webhook never arrived."""

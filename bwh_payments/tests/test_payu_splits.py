@@ -480,6 +480,25 @@ class TestSplitRefunds(PayUSplitTestCase):
 
 		self.assertTrue(held and all(held))
 
+	def test_a_resent_split_refund_payu_refuses_stays_pending_for_a_person(self):
+		payment_request = self.make_held_split()
+		with (
+			patch.object(StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")),
+			self.assertRaises(GatewayUnavailableError),
+		):
+			payment_request.create_refund(500)
+		refund = frappe.get_last_doc("Gateway Refund", {"payment_request": payment_request.name})
+		StubPayUClient.refuse_next_refund("Duplicate request")
+
+		payment_request.reload().update_pending_refunds()
+		payment_request.update_pending_refunds()
+
+		refund.reload()
+		self.assertEqual((refund.status, refund.refund_id), ("Pending", None))
+		self.assertIn("Duplicate request", refund.error)
+		self.assertEqual(len(StubPayUClient.created_refunds), 1)
+		self.assertTrue(frappe.get_all("Error Log", {"reference_name": refund.name}))
+
 	def test_the_platform_part_stays_on_the_first_payee(self):
 		payment_request = make_two_split_request(0.50, 899)
 		pay(payment_request)
