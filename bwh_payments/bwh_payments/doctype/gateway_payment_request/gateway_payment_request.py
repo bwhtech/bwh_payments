@@ -442,10 +442,11 @@ class GatewayPaymentRequest(Document):
 				for split in self.splits
 			],
 		)
+		# One row per split, zero takes included: the gateway may need the first payee's row for the
+		# platform's part even when the payee gives nothing back.
 		return [
 			SplitRefund(split.name, split.account_id, take)
 			for split, take in zip(self.splits, takes, strict=True)
-			if take
 		]
 
 	def get_split_taken(self) -> dict[str, int]:

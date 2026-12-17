@@ -410,6 +410,33 @@ class TestSplitRefunds(PayUSplitTestCase):
 		self.assertEqual(refund.status, "Pending")
 		self.assertTrue(refund.refund_id)
 
+	def test_the_platform_part_stays_on_the_first_payee(self):
+		payment_request = make_two_split_request(0.50, 899)
+		pay(payment_request)
+		update_splits(payment_request)
+		first, second = (split.account_id for split in payment_request.reload().splits)
+
+		payment_request.create_refund(10)
+
+		self.assertEqual(
+			get_var8(),
+			{
+				first: {"amount": "1.01", "aggregatorRefundAmount": "1.01"},
+				second: {"amount": "8.99", "aggregatorRefundAmount": "0.00"},
+			},
+		)
+
+	def test_a_refund_too_small_to_take_from_the_payee_is_still_a_split_refund(self):
+		payment_request = self.make_held_split()
+
+		refund = payment_request.create_refund(0.01)
+
+		self.assertEqual(
+			get_var8(),
+			{payment_request.splits[0].account_id: {"amount": "0.01", "aggregatorRefundAmount": "0.01"}},
+		)
+		self.assertEqual(StubPayUClient.created_refunds[-1]["var2"], refund.name)
+
 	def test_a_failed_split_gives_back_nothing(self):
 		payment_request = make_two_split_request(600, 300)
 		pay(payment_request)

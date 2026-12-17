@@ -419,14 +419,17 @@ def build_split_request(payment_request) -> str:
 
 
 def build_split_refund(amount: float, currency: str, split_refunds: list[SplitRefund]) -> dict:
-	"""PayU's `var8`. Each `amount` is gross: the payee's part plus the platform's, which goes on the first
-	payee, so the amounts add up to the refund."""
+	"""PayU's `var8`. Each `amount` is gross: the payee's part plus the platform's, so the amounts add up to
+	the refund. The platform's part goes on the first payee, which carried `aggregatorCharges` at checkout,
+	even when that payee gives nothing back."""
 	platform = to_minor_units(amount, currency) - sum(
 		split_refund.amount_minor for split_refund in split_refunds
 	)
 	var8 = {}
 	for index, split_refund in enumerate(split_refunds):
 		platform_part = platform if index == 0 else 0
+		if not (split_refund.amount_minor or platform_part):
+			continue
 		var8[split_refund.account_id] = {
 			"amount": format_payu_amount(
 				from_minor_units(split_refund.amount_minor + platform_part, currency), currency
