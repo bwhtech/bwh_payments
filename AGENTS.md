@@ -116,7 +116,9 @@ as it stands.
 A request with `splits` (child `Gateway Payment Split`) pays each share to an Active `Gateway Linked
 Account`. On the move to `Paid`, `hold_until = now + hold_days` and `confirm_splits` is enqueued after
 commit; the hourly `sync_splits` marks `Pending` rows `Held`, fails rows still unconfirmed 24 h after the
-payment (one Error Log and System Manager email), and releases `Held` rows once due (`Settled`). Refunds
+payment (one Error Log and System Manager email), and releases `Held` rows once due (`Settled`), but
+not while a refund on the request is Pending or once a split was refunded in full. Pending split refunds
+are synced first. Refunds
 and releases both run under `fresh_named_lock(f"bwh_split_{name}")`, which commits once the lock is
 held so reads see the last holder's work (MariaDB runs at REPEATABLE READ). `splits.allocate_refund` works in integer
 minor units on running totals: each split's `taken` counts every Processed and Pending refund (from

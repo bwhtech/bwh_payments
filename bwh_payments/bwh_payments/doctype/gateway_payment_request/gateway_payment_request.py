@@ -268,17 +268,26 @@ class GatewayPaymentRequest(Document):
 				)
 				self.fail_unconfirmed_splits()
 
-			now = now_datetime()
-			for split in self.splits:
-				if split.status == "Held" and get_datetime(split.hold_until) <= now:
-					# The next sync retries a failed release; the other splits must not wait for it.
-					self.apply_split_transfers(
-						_("Could not release split {0}").format(split.name),
-						lambda split=split: [settings.release_split(self, split)],
-						[split],
-					)
-					# PayU has no un-release, so a later failure must not roll back the Settled status.
-					frappe.db.commit()  # nosemgrep: frappe-manual-commit
+			self.release_due_splits(settings)
+
+	def release_due_splits(self, settings):
+		# A Pending refund may still take from any split, and a split refunded in full has nothing to pay out.
+		if frappe.db.exists("Gateway Refund", {"payment_request": self.name, "status": "Pending"}):
+			return
+		taken = self.get_split_taken()
+		now = now_datetime()
+		for split in self.splits:
+			if taken[split.name] >= to_minor_units(split.amount, self.currency_code):
+				continue
+			if split.status == "Held" and get_datetime(split.hold_until) <= now:
+				# The next sync retries a failed release; the other splits must not wait for it.
+				self.apply_split_transfers(
+					_("Could not release split {0}").format(split.name),
+					lambda split=split: [settings.release_split(self, split)],
+					[split],
+				)
+				# PayU has no un-release, so a later failure must not roll back the Settled status.
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 	def apply_split_transfers(self, error_title: str, get_transfers, splits: list):
 		"""Apply what the gateway reports to `splits` only, so a settled sibling is never moved back."""
@@ -607,17 +616,18 @@ def sync_splits():
 		pluck="parent",
 		distinct=True,
 	)
-	run_on_requests(requests, "update_splits")
-	# Split refunds the gateway did not answer for are sent again under their own name.
+	# First, so a refund that settles now no longer holds back a release. Split refunds the gateway did not
+	# answer for are sent again under their own name.
 	run_on_requests(
 		frappe.get_all(
 			"Gateway Refund",
-			filters={"status": "Pending", "refund_id": ["is", "not set"], "split_refunds": ["is", "set"]},
+			filters={"status": "Pending", "split_refunds": ["is", "set"]},
 			pluck="payment_request",
 			distinct=True,
 		),
 		"update_pending_refunds",
 	)
+	run_on_requests(requests, "update_splits")
 
 
 def run_on_requests(requests: list[str], method: str):

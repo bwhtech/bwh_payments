@@ -519,6 +519,43 @@ class TestSplitRefunds(PayUSplitTestCase):
 		taken = payment_request.get_split_taken()
 		self.assertEqual((taken[held.name], taken[failed.name]), (6000, 0))
 
+	def test_a_fully_refunded_split_is_never_released(self):
+		payment_request = self.make_held_split()
+		self.settle(payment_request.create_refund())
+
+		with self.freeze_time(add_to_date(now_datetime(), days=3)):
+			sync_splits()
+
+		self.assertEqual(get_split(payment_request).status, "Held")
+		self.assertEqual(StubPayUClient.released, [])
+
+	def test_a_pending_refund_holds_back_the_release(self):
+		payment_request = self.make_held_split()
+		refund = payment_request.create_refund(100)
+
+		with self.freeze_time(add_to_date(now_datetime(), days=3)):
+			update_splits(payment_request)
+		self.assertEqual(get_split(payment_request).status, "Held")
+
+		self.settle(refund)
+		with self.freeze_time(add_to_date(now_datetime(), days=3)):
+			update_splits(payment_request)
+		self.assertEqual(get_split(payment_request).status, "Settled")
+
+	def test_sync_settles_pending_refunds_before_releasing(self):
+		payment_request = self.make_held_split()
+		payment_request.create_refund(100)
+		calls = []
+
+		with (
+			patch.object(GatewayPaymentRequest, "update_pending_refunds", lambda doc: calls.append("refunds")),
+			patch.object(GatewayPaymentRequest, "update_splits", lambda doc: calls.append("splits")),
+			self.freeze_time(add_to_date(now_datetime(), days=3)),
+		):
+			sync_splits()
+
+		self.assertEqual(calls, ["refunds", "splits"])
+
 	def test_a_refund_with_every_split_failed_is_a_plain_refund(self):
 		payment_request = self.make_held_split()
 		payment_request.splits[0].db_set({"status": "Failed", "gateway_status": "not_confirmed"})
