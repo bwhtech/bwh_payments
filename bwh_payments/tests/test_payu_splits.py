@@ -288,6 +288,19 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		self.assertEqual((split.status, split.gateway_status), ("Failed", "not_confirmed"))
 		sendmail.assert_called_once()
 
+	def test_a_failed_split_payu_lists_later_is_held_again(self):
+		payment_request = make_split_request(hold_days=2)
+		mihpayid = pay(payment_request)
+		listed = StubPayUClient.splits.pop(mihpayid)
+		with patch("frappe.sendmail"), self.freeze_time(add_to_date(now_datetime(), hours=25)):
+			sync_splits()
+		self.assertEqual(get_split(payment_request).status, "Failed")
+
+		StubPayUClient.splits[mihpayid] = listed
+		sync_splits()
+
+		self.assertEqual(get_split(payment_request).status, "Held")
+
 	def test_a_split_payu_refuses_to_list_still_fails_after_24h(self):
 		payment_request = make_split_request(hold_days=2)
 		pay(payment_request)
@@ -396,6 +409,18 @@ class TestSplitRefunds(PayUSplitTestCase):
 		self.assertEqual(StubPayUClient.created_refunds[-1]["var2"], refund.name)
 		self.assertEqual(refund.status, "Pending")
 		self.assertTrue(refund.refund_id)
+
+	def test_a_failed_split_gives_back_nothing(self):
+		payment_request = make_two_split_request(600, 300)
+		pay(payment_request)
+		update_splits(payment_request)
+		held, failed = payment_request.reload().splits
+		failed.db_set({"status": "Failed", "gateway_status": "not_confirmed"})
+
+		payment_request.reload().create_refund(100)
+
+		taken = payment_request.get_split_taken()
+		self.assertEqual((taken[held.name], taken[failed.name]), (6000, 0))
 
 	def test_a_refund_after_release_is_refused_without_a_gateway_call(self):
 		payment_request = self.make_held_split(hold_days=0)

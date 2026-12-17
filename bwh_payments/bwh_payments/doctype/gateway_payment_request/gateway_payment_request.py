@@ -22,6 +22,7 @@ REFUNDABLE_STATUSES = ("Paid", "Partially Refunded")
 WEBHOOK_WRITABLE_STATUSES = ("Paid", "Not Paid", "Cancelled", "Expired")
 # A split the gateway still does not list this long after the payment needs a person to look at it.
 SPLIT_CONFIRMATION_HOURS = 24
+UNCONFIRMED_SPLIT_STATUS = "not_confirmed"
 
 
 class SplitAlreadySettledError(frappe.ValidationError):
@@ -253,12 +254,17 @@ class GatewayPaymentRequest(Document):
 		with named_lock(get_split_lock_name(self.name)):
 			self.reload()
 			settings = self.get_gateway_settings()
-			if pending := [split for split in self.splits if split.status == "Pending"]:
+			# A split failed as never confirmed is asked about again, so one the gateway lists late recovers.
+			if unconfirmed := [
+				split
+				for split in self.splits
+				if split.status == "Pending" or split.gateway_status == UNCONFIRMED_SPLIT_STATUS
+			]:
 				# A gateway that will not list the splits yet must not keep them from failing after a day.
 				self.apply_split_transfers(
 					_("Could not read the splits of {0}").format(self.name),
 					lambda: settings.get_split_transfers(self),
-					pending,
+					unconfirmed,
 				)
 				self.fail_unconfirmed_splits()
 
@@ -293,7 +299,7 @@ class GatewayPaymentRequest(Document):
 				continue
 			paid_at = add_to_date(get_datetime(split.hold_until), days=-split.hold_days)
 			if add_to_date(paid_at, hours=SPLIT_CONFIRMATION_HOURS) < now:
-				split.db_set({"status": "Failed", "gateway_status": "not_confirmed"})
+				split.db_set({"status": "Failed", "gateway_status": UNCONFIRMED_SPLIT_STATUS})
 				failed.append(split.name)
 		if not failed:
 			return
@@ -430,7 +436,11 @@ class GatewayPaymentRequest(Document):
 			to_minor_units(self.amount, currency),
 			refunded_before,
 			to_minor_units(amount, currency),
-			[(to_minor_units(split.amount, currency), taken[split.name]) for split in self.splits],
+			# A Failed split may never have reached the payee, so it gives nothing back.
+			[
+				(0 if split.status == "Failed" else to_minor_units(split.amount, currency), taken[split.name])
+				for split in self.splits
+			],
 		)
 		return [
 			SplitRefund(split.name, split.account_id, take)
@@ -572,18 +582,17 @@ def get_split_lock_name(payment_request: str) -> str:
 
 def sync_splits():
 	"""Hourly: confirm Pending splits and release the Held ones that are due."""
-	split = frappe.qb.DocType("Gateway Payment Split")
-	requests = (
-		frappe.qb.from_(split)
-		.select(split.parent)
-		.distinct()
-		.where(split.parenttype == "Gateway Payment Request")
+	requests = frappe.get_all(
+		"Gateway Payment Split",
 		# A checkout that was never paid keeps Pending splits with no hold_until for good.
-		.where(split.hold_until.isnotnull())
-		.where(
-			(split.status == "Pending") | ((split.status == "Held") & (split.hold_until <= now_datetime()))
-		)
-		.run(pluck=True)
+		filters={"hold_until": ["is", "set"], "status": ["in", ("Pending", "Held", "Failed")]},
+		or_filters={
+			"status": "Pending",
+			"hold_until": ["<=", now_datetime()],
+			"gateway_status": UNCONFIRMED_SPLIT_STATUS,
+		},
+		pluck="parent",
+		distinct=True,
 	)
 	run_on_requests(requests, "update_splits")
 	# Split refunds the gateway did not answer for are sent again under their own name.
