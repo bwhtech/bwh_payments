@@ -235,6 +235,17 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		self.assertEqual([split.status for split in payment_request.reload().splits], ["Settled", "Held"])
 		self.assertEqual(len(StubPayUClient.released), 1)
 
+	def test_a_stale_save_keeps_a_release_made_meanwhile(self):
+		payment_request = make_split_request(hold_days=0)
+		pay(payment_request)
+		stale = frappe.get_doc("Gateway Payment Request", payment_request.name)
+		self.assertEqual(stale.splits[0].status, "Pending")
+
+		update_splits(payment_request)
+		stale.save(ignore_permissions=True)
+
+		self.assertEqual(get_split(payment_request).status, "Settled")
+
 	def test_already_accepted_counts_as_settled(self):
 		payment_request = make_split_request(hold_days=0)
 		StubPayUClient.released_already.add(pay(payment_request))

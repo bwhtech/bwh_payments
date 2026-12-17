@@ -134,7 +134,12 @@ class GatewayPaymentRequest(Document):
 		elif not self.is_new() and self.has_value_changed("status") and self.status == "Paid":
 			self.gateway_transaction_ref = self.gateway_transaction_ref or self.fetch_transaction_ref()
 			for split in self.splits:
-				split.hold_until = add_to_date(now_datetime(), days=split.hold_days)
+				split.db_set("hold_until", add_to_date(now_datetime(), days=split.hold_days))
+
+	def update_child_table(self, fieldname: str, df=None):
+		# Split rows change only through db_set, so a save from a copy loaded before a release cannot undo it.
+		if fieldname != "splits":
+			super().update_child_table(fieldname, df)
 
 	def on_update(self):
 		# frappe/payments convention, so apps written for it settle orders unchanged.
