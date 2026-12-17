@@ -200,6 +200,20 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		self.assertEqual(get_split(payment_request).status, "Held")
 		self.assertEqual(StubPayUClient.released, [])
 
+	def test_the_split_status_payu_reports_decides_the_split_status(self):
+		account = make_linked_account().name
+		for split_status, expected in (("failed", "Failed"), ("in_progress", "Pending"), ("SUCCESS", "Held")):
+			with self.subTest(split_status):
+				payment_request = make_split_request(
+					splits=[{"linked_account": account, "amount": 900, "hold_days": 2}]
+				)
+				pay(payment_request)
+				StubPayUClient.split_status = split_status
+
+				update_splits(payment_request)
+
+				self.assertEqual(get_split(payment_request).status, expected)
+
 	def test_hold_days_zero_releases_at_once(self):
 		payment_request = make_split_request(hold_days=0)
 		mihpayid = pay(payment_request)

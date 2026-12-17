@@ -28,6 +28,7 @@ class StubPayUClient(BasePayUClient):
 	refund_error: ClassVar[str | None] = None
 	# The splits PayU holds, by mihpayid, in `get_split_info`'s shape.
 	splits: ClassVar[dict[str, list[dict]]] = {}
+	split_status: ClassVar[str] = "success"
 	# Accepted releases: var1 = mihpayid, var2 = child mid.
 	released: ClassVar[list[dict]] = []
 	release_error: ClassVar[str | None] = None
@@ -46,6 +47,7 @@ class StubPayUClient(BasePayUClient):
 		cls.created_refunds = []
 		cls.refund_error = None
 		cls.splits = {}
+		cls.split_status = "success"
 		cls.released = []
 		cls.release_error = None
 		cls.released_already = set()
@@ -139,7 +141,7 @@ class StubPayUClient(BasePayUClient):
 		splits = self.splits.get(mihpayid)
 		if not splits:
 			return PayUSplitInfo()
-		return PayUSplitInfo.model_validate({"splitStatus": "success", "splits": splits})
+		return PayUSplitInfo.model_validate({"splitStatus": self.split_status, "splits": splits})
 
 	def release_settlement(self, mihpayid: str, child_mid: str) -> PayUCommandResult:
 		if message := self.release_error:

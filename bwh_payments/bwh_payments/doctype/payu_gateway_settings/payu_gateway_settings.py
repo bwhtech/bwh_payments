@@ -62,6 +62,8 @@ PAYU_BUSINESS_ENTITY_IDS = {
 	BusinessType.EDUCATION: 13,
 	BusinessType.NGO: 15,
 }
+# `get_split_info`'s `splitStatus`; anything else leaves the splits Pending.
+PAYU_SPLIT_STATUS_MAP = {"success": "Held", "failed": "Failed"}
 # To `gateway_refund.REFUND_STATUS_MAP` values; anything else is pending.
 PAYU_REFUND_STATUS_MAP = {"success": "processed", "failure": "failed", "failed": "failed"}
 
@@ -179,14 +181,18 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		return (PAYU_TEST_CHECKOUT_URL if self.test_mode else PAYU_LIVE_CHECKOUT_URL), fields
 
 	def get_split_transfers(self, request) -> list[SplitTransfer]:
-		"""PayU holds a split until it is released, so every split PayU lists is Held."""
+		"""PayU holds a split until it is released, so a split PayU lists as a success is Held. Any other
+		`splitStatus` leaves the splits Pending."""
 		mihpayid = self.get_mihpayid(request)
 		if not mihpayid:
 			return []
 		info = self.get_client().get_split_info(mihpayid)
+		status = PAYU_SPLIT_STATUS_MAP.get(read_status(info.splitStatus))
+		if not status:
+			return []
 		listed = {split.aggregatorSubTxnId for split in info.splits}
 		return [
-			SplitTransfer(split=row.name, status="Held", gateway_status=info.splitStatus)
+			SplitTransfer(split=row.name, status=status, gateway_status=info.splitStatus)
 			for row in request.splits
 			if row.transfer_id in listed
 		]
