@@ -11,11 +11,11 @@ from bwh_payments.bwh_payments.doctype.gateway_payment_request.gateway_payment_r
 )
 from bwh_payments.bwh_payments.doctype.gateway_refund.gateway_refund import normalise_refund_status
 from bwh_payments.bwh_payments.utils import (
+	fresh_named_lock,
 	get_available_payment_modes,
 	get_gateway_settings,
 	get_gateway_settings_doctypes,
 	get_split_gateways,
-	named_lock,
 	resolve_payment_mode,
 	supports_currency,
 	supports_splits,
@@ -234,7 +234,7 @@ def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, deta
 		frappe.throw(_("Invalid payee details: {0}").format(", ".join(invalid)))
 
 	# Two submits at once would each create a child merchant.
-	with named_lock(f"bwh_linked_account:{gateway}:{ref_doctype}:{ref_docname}"):
+	with fresh_named_lock(f"bwh_linked_account:{gateway}:{ref_doctype}:{ref_docname}"):
 		if name := get_linked_account(gateway, ref_doctype, ref_docname):
 			account = frappe.get_doc("Gateway Linked Account", name)
 		else:

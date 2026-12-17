@@ -135,3 +135,20 @@ def named_lock(name: str, timeout: int = 30):
 		yield
 	finally:
 		release_named_lock(name)
+
+
+@contextmanager
+def fresh_named_lock(name: str, timeout: int = 30):
+	"""A named lock whose reads see everything committed before it was taken.
+
+	At REPEATABLE READ a transaction keeps the snapshot of its first read, which can predate another
+	session's work under the same lock. The commit on entry starts a fresh one; the commit on success keeps
+	the work done under the lock before it is released.
+	"""
+	acquire_named_lock(name, timeout)
+	try:
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+		yield
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+	finally:
+		release_named_lock(name)

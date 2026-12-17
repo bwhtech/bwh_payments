@@ -1,12 +1,14 @@
 # Copyright (c) 2026, Build With Hussain and contributors
 # See license.txt
 
+from unittest.mock import patch
+
 import frappe
 import pydantic
 from frappe.tests import IntegrationTestCase, UnitTestCase
 
 from bwh_payments.base_class import LinkedAccountDetails, PaymentGatewayBase
-from bwh_payments.bwh_payments.utils import named_lock
+from bwh_payments.bwh_payments.utils import fresh_named_lock, named_lock
 from bwh_payments.splits import allocate_refund
 
 
@@ -22,6 +24,17 @@ class TestNamedLock(IntegrationTestCase):
 
 		with self.assertRaises(ValueError), named_lock("t"):
 			raise ValueError
+		self.assertTrue(is_free("t"))
+
+	def test_a_fresh_lock_commits_once_held_and_again_on_success(self):
+		events = []
+		with patch.object(frappe.db, "commit", side_effect=lambda: events.append(is_free("t"))):
+			with fresh_named_lock("t"):
+				events.append("inside")
+			with self.assertRaises(ValueError), fresh_named_lock("t"):
+				raise ValueError
+
+		self.assertEqual(events, [False, "inside", False, False])
 		self.assertTrue(is_free("t"))
 
 

@@ -152,6 +152,17 @@ class TestPayUSplitCheckout(PayUSplitTestCase):
 		self.assertEqual(event.status, "Paid")
 
 
+def record_commits(payment_request) -> list[bool]:
+	"""Whether the split lock was held at each commit."""
+	held = []
+	lock = f"bwh_split_{payment_request.name}"
+
+	def commit():
+		held.append(not frappe.db.sql("SELECT IS_FREE_LOCK(%s)", (lock,))[0][0])
+
+	return held, patch.object(frappe.db, "commit", side_effect=commit)
+
+
 def update_splits(payment_request):
 	frappe.get_doc("Gateway Payment Request", payment_request.name).update_splits()
 
@@ -248,6 +259,31 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		stale.save(ignore_permissions=True)
 
 		self.assertEqual(get_split(payment_request).status, "Settled")
+
+	def test_update_splits_reads_after_a_commit_under_the_lock(self):
+		payment_request = make_split_request(hold_days=2)
+		pay(payment_request)
+		held, recording = record_commits(payment_request)
+
+		with recording:
+			update_splits(payment_request)
+
+		self.assertTrue(held and all(held))
+
+	def test_a_release_is_committed_as_soon_as_payu_accepts_it(self):
+		payment_request = make_split_request(hold_days=0)
+		pay(payment_request)
+		statuses = []
+		split = payment_request.splits[0].name
+
+		with patch.object(
+			frappe.db,
+			"commit",
+			side_effect=lambda: statuses.append(frappe.db.get_value("Gateway Payment Split", split, "status")),
+		):
+			update_splits(payment_request)
+
+		self.assertEqual(statuses, ["Pending", "Settled", "Settled"])
 
 	def test_already_accepted_counts_as_settled(self):
 		payment_request = make_split_request(hold_days=0)
@@ -411,6 +447,38 @@ class TestSplitRefunds(PayUSplitTestCase):
 		self.assertEqual(StubPayUClient.created_refunds[-1]["var2"], refund.name)
 		self.assertEqual(refund.status, "Pending")
 		self.assertTrue(refund.refund_id)
+
+	def test_a_split_refund_reads_after_a_commit_under_the_lock(self):
+		payment_request = self.make_held_split()
+		lock = f"bwh_split_{payment_request.name}"
+		commits = []
+
+		def commit():
+			commits.append(
+				(
+					not frappe.db.sql("SELECT IS_FREE_LOCK(%s)", (lock,))[0][0],
+					frappe.db.count("Gateway Refund", {"payment_request": payment_request.name}),
+				)
+			)
+
+		with patch.object(frappe.db, "commit", side_effect=commit):
+			payment_request.create_refund(100)
+
+		self.assertEqual(commits[0], (True, 0))
+
+	def test_a_resent_split_refund_holds_the_split_lock(self):
+		payment_request = self.make_held_split()
+		with (
+			patch.object(StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")),
+			self.assertRaises(GatewayUnavailableError),
+		):
+			payment_request.create_refund(500)
+		held, recording = record_commits(payment_request)
+
+		with recording:
+			payment_request.reload().update_pending_refunds()
+
+		self.assertTrue(held and all(held))
 
 	def test_the_platform_part_stays_on_the_first_payee(self):
 		payment_request = make_two_split_request(0.50, 899)

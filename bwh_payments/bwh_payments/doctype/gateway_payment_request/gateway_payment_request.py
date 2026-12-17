@@ -13,7 +13,7 @@ from frappe.utils.user import get_users_with_role
 
 from bwh_payments.base_class import CheckoutSession, RefundResult, SplitTransfer
 from bwh_payments.bwh_payments.checkout import get_return_url
-from bwh_payments.bwh_payments.utils import is_local_path, named_lock
+from bwh_payments.bwh_payments.utils import fresh_named_lock, is_local_path
 from bwh_payments.currency import get_minor_unit_exponent, to_minor_units
 from bwh_payments.services import GatewayUnavailableError
 from bwh_payments.splits import SplitRefund, allocate_refund
@@ -251,7 +251,7 @@ class GatewayPaymentRequest(Document):
 
 	def update_splits(self):
 		"""Mark the splits the gateway now holds, fail the ones it never confirmed, and release the due ones."""
-		with named_lock(get_split_lock_name(self.name)):
+		with fresh_named_lock(get_split_lock_name(self.name)):
 			self.reload()
 			settings = self.get_gateway_settings()
 			# A split failed as never confirmed is asked about again, so one the gateway lists late recovers.
@@ -277,6 +277,8 @@ class GatewayPaymentRequest(Document):
 						lambda split=split: [settings.release_split(self, split)],
 						[split],
 					)
+					# PayU has no un-release, so a later failure must not roll back the Settled status.
+					frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 	def apply_split_transfers(self, error_title: str, get_transfers, splits: list):
 		"""Apply what the gateway reports to `splits` only, so a settled sibling is never moved back."""
@@ -352,7 +354,7 @@ class GatewayPaymentRequest(Document):
 	):
 		"""Refund `amount` (the whole remaining balance when None) and return the Gateway Refund."""
 		# The same lock as the release, so a split cannot be paid out while a refund takes from it.
-		with named_lock(get_split_lock_name(self.name)) if self.splits else nullcontext():
+		with fresh_named_lock(get_split_lock_name(self.name)) if self.splits else nullcontext():
 			return self.refund_through_gateway(amount, reference, payment_entry)
 
 	def refund_through_gateway(self, amount: float | None, reference: str | None, payment_entry: str | None):
@@ -478,18 +480,7 @@ class GatewayPaymentRequest(Document):
 	def update_pending_refunds(self):
 		"""Ask the gateway about every Pending refund, for when a refund webhook never arrived."""
 		settings = self.get_gateway_settings()
-		for name in frappe.get_all(
-			"Gateway Refund",
-			filters={
-				"payment_request": self.name,
-				"status": "Pending",
-				"refund_id": ["is", "not set"],
-				"split_refunds": ["is", "set"],
-			},
-			pluck="name",
-		):
-			refund = frappe.get_doc("Gateway Refund", name)
-			self.send_refund(refund, [SplitRefund(**row) for row in frappe.parse_json(refund.split_refunds)])
+		self.resend_split_refunds()
 
 		for name in frappe.get_all(
 			"Gateway Refund",
@@ -502,6 +493,23 @@ class GatewayPaymentRequest(Document):
 				refund.apply_gateway_status(RefundResult.model_validate(result).status)
 
 		self.record_unknown_refunds(settings)
+
+	def resend_split_refunds(self):
+		"""Send again the split refunds the gateway did not answer for, under the lock a new refund takes."""
+		with fresh_named_lock(get_split_lock_name(self.name)):
+			for name in frappe.get_all(
+				"Gateway Refund",
+				filters={
+					"payment_request": self.name,
+					"status": "Pending",
+					"refund_id": ["is", "not set"],
+					"split_refunds": ["is", "set"],
+				},
+				pluck="name",
+			):
+				refund = frappe.get_doc("Gateway Refund", name)
+				split_refunds = [SplitRefund(**row) for row in frappe.parse_json(refund.split_refunds)]
+				self.send_refund(refund, split_refunds)
 
 	def record_unknown_refunds(self, settings):
 		"""Record refunds raised outside this app whose webhook never arrived."""

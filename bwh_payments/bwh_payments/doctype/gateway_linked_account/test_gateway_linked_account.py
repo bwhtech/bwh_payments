@@ -186,6 +186,23 @@ class TestPayUOnboarding(PayUSplitTestCase):
 
 		self.assertEqual(lock_free, [0])
 
+	def test_onboarding_reads_after_a_commit_under_the_payee_lock(self):
+		lock = f"bwh_linked_account:{PAYU_GATEWAY}:Currency:INR"
+		held = []
+
+		def commit():
+			held.append(
+				(
+					not frappe.db.sql("SELECT IS_FREE_LOCK(%s)", (lock,))[0][0],
+					frappe.db.exists("Gateway Linked Account", {"ref_docname": "INR"}),
+				)
+			)
+
+		with patch.object(frappe.db, "commit", side_effect=commit):
+			submit()
+
+		self.assertEqual(held[0], (True, None))
+
 	def test_a_sub_account_missing_from_the_listing_keeps_its_status(self):
 		account = submit()
 		account.db_set("status", "Active")
