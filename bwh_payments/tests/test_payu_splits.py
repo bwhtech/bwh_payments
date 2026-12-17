@@ -451,6 +451,16 @@ class TestSplitRefunds(PayUSplitTestCase):
 		taken = payment_request.get_split_taken()
 		self.assertEqual((taken[held.name], taken[failed.name]), (6000, 0))
 
+	def test_a_refund_with_every_split_failed_is_a_plain_refund(self):
+		payment_request = self.make_held_split()
+		payment_request.splits[0].db_set({"status": "Failed", "gateway_status": "not_confirmed"})
+
+		refund = payment_request.reload().create_refund(100)
+
+		self.assertNotIn("var8", StubPayUClient.created_refunds[-1])
+		self.assertNotEqual(StubPayUClient.created_refunds[-1]["var2"], refund.name)
+		self.assertFalse(refund.split_refunds)
+
 	def test_a_refund_after_release_is_refused_without_a_gateway_call(self):
 		payment_request = self.make_held_split(hold_days=0)
 		self.assertEqual(payment_request.splits[0].status, "Settled")

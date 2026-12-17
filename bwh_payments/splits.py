@@ -17,10 +17,16 @@ def allocate_refund(paid: int, refunded_before: int, refund: int, shares: list[t
 	less what it already gave (`taken`).
 
 	Working from running totals means rounding never drifts: the last refund takes exactly what is left.
+	The takes never add up to more than `refund`, so the platform's part is never negative.
 	"""
 	done = refunded_before + refund
 	takes = []
 	for amount, taken in shares:
 		target = amount if done >= paid else amount * done // paid
-		takes.append(min(max(target - taken, 0), amount - taken))
+		takes.append(max(min(target - taken, amount - taken), 0))
+	excess = max(sum(takes) - refund, 0)
+	for index in reversed(range(len(takes))):
+		trim = min(excess, takes[index])
+		takes[index] -= trim
+		excess -= trim
 	return takes

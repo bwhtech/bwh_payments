@@ -52,6 +52,13 @@ class TestAllocateRefund(UnitTestCase):
 	def test_the_take_is_clamped_to_what_is_left(self):
 		self.assertEqual(take(100000, 0, 100000, 90000, taken=90000), 0)
 
+	def test_a_split_that_failed_after_a_refund_takes_nothing(self):
+		self.assertEqual(take(100000, 10000, 10000, 0, taken=9000), 0)
+
+	def test_the_takes_never_add_up_to_more_than_the_refund(self):
+		self.assertEqual(allocate_refund(100, 0, 2, [(45, 0), (45, 0)]), [0, 0])
+		self.assertEqual(allocate_refund(100, 2, 1, [(45, 0), (45, 0)]), [1, 0])
+
 
 class GatewayWithoutSplits(PaymentGatewayBase):
 	def create_session(self, amount, currency, reference=None, customer=None, return_url=None):

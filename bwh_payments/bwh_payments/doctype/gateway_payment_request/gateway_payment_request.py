@@ -403,7 +403,7 @@ class GatewayPaymentRequest(Document):
 
 	def send_refund(self, refund, split_refunds: list[SplitRefund] | None):
 		# Passed only with splits, so gateways without split support keep their signature.
-		split_arguments = {"reference": refund.name, "split_refunds": split_refunds} if self.splits else {}
+		split_arguments = {"reference": refund.name, "split_refunds": split_refunds} if split_refunds else {}
 		try:
 			result = self.get_gateway_settings().refund_payment(
 				self.order_ref, flt(refund.amount), self.currency_code, **split_arguments
@@ -411,7 +411,7 @@ class GatewayPaymentRequest(Document):
 		except Exception as error:
 			# The gateway may have taken a split refund it did not answer for. It stays Pending, holding its
 			# share, and is sent again under the same name, which PayU dedupes as `var2`.
-			if not (self.splits and isinstance(error, GatewayUnavailableError)):
+			if not (split_refunds and isinstance(error, GatewayUnavailableError)):
 				refund.mark_failed(str(error))
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit
 			raise
@@ -426,6 +426,10 @@ class GatewayPaymentRequest(Document):
 					self.gateway
 				)
 			)
+
+		# No split can give anything back, so the refund comes from the platform alone.
+		if all(split.status == "Failed" for split in self.splits):
+			return []
 
 		currency = self.currency_code
 		taken = self.get_split_taken()
