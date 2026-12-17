@@ -22,6 +22,7 @@ from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_s
 	PAYU_KEY,
 	PAYU_SALT,
 )
+from bwh_payments.services import GatewayUnavailableError
 from bwh_payments.services.payu.stub import StubPayUClient, build_payment_event
 
 CUSTOMER = {
@@ -377,6 +378,24 @@ class TestSplitRefunds(PayUSplitTestCase):
 		payment_request.create_refund(500)
 
 		self.assertEqual(get_var8()[payment_request.splits[0].account_id]["amount"], "500.00")
+
+	def test_a_split_refund_payu_did_not_answer_stays_pending_and_is_resent_as_itself(self):
+		payment_request = self.make_held_split()
+		timeout = GatewayUnavailableError("PayU did not answer")
+		with (
+			patch.object(StubPayUClient, "refund", side_effect=timeout),
+			self.assertRaises(GatewayUnavailableError),
+		):
+			payment_request.create_refund(500)
+		refund = frappe.get_last_doc("Gateway Refund", {"payment_request": payment_request.name})
+		self.assertEqual((refund.status, refund.refund_id), ("Pending", None))
+
+		sync_splits()
+
+		refund.reload()
+		self.assertEqual(StubPayUClient.created_refunds[-1]["var2"], refund.name)
+		self.assertEqual(refund.status, "Pending")
+		self.assertTrue(refund.refund_id)
 
 	def test_a_refund_after_release_is_refused_without_a_gateway_call(self):
 		payment_request = self.make_held_split(hold_days=0)

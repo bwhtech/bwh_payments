@@ -15,6 +15,7 @@ from bwh_payments.base_class import CheckoutSession, RefundResult, SplitTransfer
 from bwh_payments.bwh_payments.checkout import get_return_url
 from bwh_payments.bwh_payments.utils import is_local_path, named_lock
 from bwh_payments.currency import get_minor_unit_exponent, to_minor_units
+from bwh_payments.services import GatewayUnavailableError
 from bwh_payments.splits import SplitRefund, allocate_refund
 
 REFUNDABLE_STATUSES = ("Paid", "Partially Refunded")
@@ -392,15 +393,20 @@ class GatewayPaymentRequest(Document):
 		# Committed before the slow gateway call, which releases the row lock: from here the Pending
 		# refund holds its amount against any concurrent refund.
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+		return self.send_refund(refund, split_refunds)
 
+	def send_refund(self, refund, split_refunds: list[SplitRefund] | None):
 		# Passed only with splits, so gateways without split support keep their signature.
 		split_arguments = {"reference": refund.name, "split_refunds": split_refunds} if self.splits else {}
 		try:
 			result = self.get_gateway_settings().refund_payment(
-				self.order_ref, amount, self.currency_code, **split_arguments
+				self.order_ref, flt(refund.amount), self.currency_code, **split_arguments
 			)
 		except Exception as error:
-			refund.mark_failed(str(error))
+			# The gateway may have taken a split refund it did not answer for. It stays Pending, holding its
+			# share, and is sent again under the same name, which PayU dedupes as `var2`.
+			if not (self.splits and isinstance(error, GatewayUnavailableError)):
+				refund.mark_failed(str(error))
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit
 			raise
 
@@ -457,6 +463,19 @@ class GatewayPaymentRequest(Document):
 	def update_pending_refunds(self):
 		"""Ask the gateway about every Pending refund, for when a refund webhook never arrived."""
 		settings = self.get_gateway_settings()
+		for name in frappe.get_all(
+			"Gateway Refund",
+			filters={
+				"payment_request": self.name,
+				"status": "Pending",
+				"refund_id": ["is", "not set"],
+				"split_refunds": ["is", "set"],
+			},
+			pluck="name",
+		):
+			refund = frappe.get_doc("Gateway Refund", name)
+			self.send_refund(refund, [SplitRefund(**row) for row in frappe.parse_json(refund.split_refunds)])
+
 		for name in frappe.get_all(
 			"Gateway Refund",
 			filters={"payment_request": self.name, "status": "Pending", "refund_id": ["is", "set"]},
@@ -566,12 +585,27 @@ def sync_splits():
 		)
 		.run(pluck=True)
 	)
+	run_on_requests(requests, "update_splits")
+	# Split refunds the gateway did not answer for are sent again under their own name.
+	run_on_requests(
+		frappe.get_all(
+			"Gateway Refund",
+			filters={"status": "Pending", "refund_id": ["is", "not set"], "split_refunds": ["is", "set"]},
+			pluck="payment_request",
+			distinct=True,
+		),
+		"update_pending_refunds",
+	)
+
+
+def run_on_requests(requests: list[str], method: str):
+	"""One request's failure is logged and must not stop the others."""
 	for name in requests:
 		try:
-			frappe.get_doc("Gateway Payment Request", name).update_splits()
+			getattr(frappe.get_doc("Gateway Payment Request", name), method)()
 		except Exception:
 			frappe.log_error(
-				title=_("Could not sync the splits of {0}").format(name),
+				title=_("Could not run {0} on {1}").format(method, name),
 				reference_doctype="Gateway Payment Request",
 				reference_name=name,
 			)

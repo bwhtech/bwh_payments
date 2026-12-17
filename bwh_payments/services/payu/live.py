@@ -5,6 +5,7 @@ from frappe import _
 from frappe.integrations.utils import create_request_log, make_post_request
 from frappe.utils import get_request_session
 
+from bwh_payments.services import GatewayUnavailableError
 from bwh_payments.services.payu.base import (
 	BasePayUClient,
 	PayUChildMerchant,
@@ -162,7 +163,8 @@ class LivePayUClient(BasePayUClient):
 			response = make_post_request(self.url, data=data)
 		except Exception as exception:
 			log_request(command, error=str(exception))
-			frappe.throw(_("PayU rejected the request: {0}").format(_("unknown error")))
+			# Unanswered is not refused: a refund sent again under the same token is deduped by PayU.
+			raise GatewayUnavailableError(_("PayU did not answer")) from exception
 
 		# PayU sends its JSON without a JSON content type, so it arrives as text.
 		if isinstance(response, str):
