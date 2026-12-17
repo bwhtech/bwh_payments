@@ -215,6 +215,9 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		once, so a resubmission reuses the child. The bank step runs every time, so corrected details reach
 		PayU after a failed penny drop."""
 		reference = frappe.parse_json(account.gateway_reference or "{}")
+		# Linked by hand from PayU's dashboard: onboarding it again would create a second child merchant.
+		if "uuid" not in reference and account.account_id:
+			frappe.throw(_("{0} was linked by hand on PayU and cannot be onboarded here").format(account.name))
 		client = self.get_client()
 		if "uuid" not in reference:
 			child = client.create_child_merchant(self.build_child_merchant(details))

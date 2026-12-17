@@ -171,6 +171,15 @@ class TestPayUOnboarding(PayUSplitTestCase):
 		self.assertEqual(frappe.db.get_value("Gateway Linked Account", pending.name, "status"), "Pending")
 		self.assertEqual(frappe.db.get_value("Gateway Linked Account", active.name, "status"), "Active")
 
+	def test_a_hand_linked_account_is_never_onboarded_again(self):
+		account = make_linked_account("Active")
+
+		with self.assertRaises(frappe.ValidationError):
+			submit()
+
+		self.assertEqual(StubPayUClient.created_children, [])
+		self.assertEqual(account.reload().status, "Active")
+
 	def test_corrected_bank_details_are_sent_again(self):
 		submit()
 		submit(ifsc_code="ICIC0000001")
