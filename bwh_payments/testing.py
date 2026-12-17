@@ -6,6 +6,7 @@ wrap the test class in `without_commits()`, or call `remove_test_gateway()` afte
 """
 
 import atexit
+import json
 from contextlib import contextmanager
 from functools import cache
 
@@ -17,6 +18,8 @@ from werkzeug.wrappers import Request
 from bwh_payments.bwh_payments import webhook
 from bwh_payments.bwh_payments.utils import run_as_administrator
 from bwh_payments.currency import to_minor_units
+from bwh_payments.services.payu import stub as payu_stub
+from bwh_payments.services.payu.stub import StubPayUClient
 from bwh_payments.services.razorpay.stub import (  # nosemgrep: frappe-monkey-patching-not-allowed
 	StubRazorpayClient,
 	build_refund_event,
@@ -25,6 +28,9 @@ from bwh_payments.services.razorpay.stub import (  # nosemgrep: frappe-monkey-pa
 
 TEST_GATEWAY = "Test Gateway"
 SETTINGS = "Razorpay Gateway Settings"
+SPLIT_TEST_GATEWAY = "Test Split Gateway"
+SPLIT_SETTINGS = "PayU Gateway Settings"
+PAYU_REFUND_STATUSES = {"Processed": "SUCCESS", "Failed": "failure"}
 WEBHOOK_SECRET = "bwh_payments_test_webhook_secret"
 REFUND_STATUSES = {"Pending": "pending", "Processed": "processed", "Failed": "failed"}
 
@@ -45,6 +51,7 @@ def without_commits():
 def reset():
 	"""Forget every payment and refund the in-memory gateway holds. Call in `setUp`."""
 	StubRazorpayClient.reset()
+	StubPayUClient.reset()
 
 
 def configure_test_gateway(name: str = TEST_GATEWAY) -> str:
@@ -52,7 +59,7 @@ def configure_test_gateway(name: str = TEST_GATEWAY) -> str:
 
 	The site's own Razorpay settings come back when the test process exits.
 	"""
-	keep_site_settings()
+	keep_site_settings(SETTINGS)
 	settings = frappe.get_single(SETTINGS)
 	settings.update(
 		{
@@ -64,35 +71,85 @@ def configure_test_gateway(name: str = TEST_GATEWAY) -> str:
 		}
 	)
 	settings.save(ignore_permissions=True)
-
-	if not frappe.db.exists("Payment Gateway Profile", name):
-		frappe.get_doc(
-			{"doctype": "Payment Gateway Profile", "name": name, "gateway_settings": SETTINGS, "enabled": 1}
-		).insert(ignore_permissions=True)
+	add_test_profile(name, SETTINGS)
 	return name
 
 
+def configure_split_test_gateway(name: str = SPLIT_TEST_GATEWAY) -> str:
+	"""An enabled Payment Gateway Profile on an in-memory gateway that splits INR payments.
+
+	The site's own PayU settings come back when the test process exits.
+	"""
+	keep_site_settings(SPLIT_SETTINGS)
+	settings = frappe.get_single(SPLIT_SETTINGS)
+	settings.update(
+		{
+			"enabled": 1,
+			"test_mode": 1,
+			"enable_splits": 1,
+			"merchant_key": "bwh_payments_test_key",
+			"merchant_salt": "bwh_payments_test_salt",
+			"success_url": "/",
+			"failure_url": "/",
+		}
+	)
+	settings.save(ignore_permissions=True)
+	add_test_profile(name, SPLIT_SETTINGS)
+	return name
+
+
+def add_test_profile(name: str, settings: str):
+	if not frappe.db.exists("Payment Gateway Profile", name):
+		frappe.get_doc(
+			{"doctype": "Payment Gateway Profile", "name": name, "gateway_settings": settings, "enabled": 1}
+		).insert(ignore_permissions=True)
+
+
+def create_test_linked_account(
+	ref_doctype: str, ref_docname: str, gateway: str = SPLIT_TEST_GATEWAY, status: str = "Active"
+) -> str:
+	"""A payee account on the split gateway, as if onboarded and linked. Returns its name."""
+	account = frappe.get_doc(
+		{
+			"doctype": "Gateway Linked Account",
+			"gateway": gateway,
+			"ref_doctype": ref_doctype,
+			"ref_docname": ref_docname,
+			"status": status,
+			"account_id": f"child_{frappe.generate_hash(length=10)}",
+			"gateway_reference": {"mid": frappe.generate_hash(length=8)},
+		}
+	)
+	account.flags.ignore_permissions = True
+	return account.insert().name
+
+
 @cache
-def keep_site_settings():
-	rows = {
-		name: frappe.qb.from_(name).select("*").where(Field("doctype") == SETTINGS).run(as_dict=True)
+def keep_site_settings(settings_doctype: str):
+	atexit.register(
+		restore_site_settings, frappe.local.site, settings_doctype, get_settings_rows(settings_doctype)
+	)
+
+
+def get_settings_rows(settings_doctype: str) -> dict:
+	return {
+		name: frappe.qb.from_(name).select("*").where(Field("doctype") == settings_doctype).run(as_dict=True)
 		for name in ("Singles", "__Auth")
 	}
-	atexit.register(restore_site_settings, frappe.local.site, rows)
 
 
-def restore_site_settings(site: str, rows: dict):
+def restore_site_settings(site: str, settings_doctype: str, rows: dict):
 	frappe.init(site)
 	frappe.connect()
 	try:
 		for name, table_rows in rows.items():
-			frappe.qb.from_(name).delete().where(Field("doctype") == SETTINGS).run()
+			frappe.qb.from_(name).delete().where(Field("doctype") == settings_doctype).run()
 			if table_rows:
 				frappe.qb.into(name).columns(*table_rows[0]).insert(
 					*(tuple(row.values()) for row in table_rows)
 				).run()
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-		frappe.clear_document_cache(SETTINGS)
+		frappe.clear_document_cache(settings_doctype)
 	finally:
 		frappe.destroy()
 
@@ -101,7 +158,9 @@ def remove_test_gateway(name: str = TEST_GATEWAY):
 	requests = frappe.get_all("Gateway Payment Request", filters={"gateway": name}, pluck="name")
 	if requests:
 		frappe.db.delete("Gateway Refund", {"payment_request": ["in", requests]})
+		frappe.db.delete("Gateway Payment Split", {"parent": ["in", requests]})
 		frappe.db.delete("Gateway Payment Request", {"name": ["in", requests]})
+	frappe.db.delete("Gateway Linked Account", {"gateway": name})
 	frappe.db.delete("Integration Request", {"integration_request_service": f"{name} Webhook"})
 	frappe.delete_doc(
 		"Payment Gateway Profile", name, ignore_missing=True, ignore_permissions=True, force=True
@@ -109,16 +168,34 @@ def remove_test_gateway(name: str = TEST_GATEWAY):
 
 
 def pay(payment_request: str):
-	"""The shopper pays, and the payment is confirmed as it would be on their return."""
+	"""The shopper pays, and the payment is confirmed as it would be on their return.
+
+	On the split gateway its splits are then confirmed, as the job queued on payment would.
+	"""
 	doc = frappe.get_doc("Gateway Payment Request", payment_request)
-	StubRazorpayClient.pay(doc.order_ref)
+	if is_split_gateway(doc.gateway):
+		fields = doc.get_gateway_settings().build_checkout_form(doc)[1]
+		StubPayUClient.pay(doc.order_ref, json.loads(fields.get("splitRequest") or "null"))
+	else:
+		StubRazorpayClient.pay(doc.order_ref)
 	with run_as_administrator():
 		doc.sync_status()
+		if doc.splits:
+			doc.update_splits()
+
+
+def is_split_gateway(gateway: str) -> bool:
+	return frappe.db.get_value("Payment Gateway Profile", gateway, "gateway_settings") == SPLIT_SETTINGS
 
 
 def set_next_refund_status(status: str):
-	"""How the gateway answers the next refund: "Pending", "Processed" or "Failed" (refused)."""
+	"""How the gateway answers the next refund: "Pending", "Processed" or "Failed" (refused).
+
+	The split gateway always answers Pending, so only "Failed" changes it.
+	"""
 	StubRazorpayClient.next_refund_status = REFUND_STATUSES[status]
+	if status == "Failed":
+		StubPayUClient.refuse_next_refund()
 
 
 def set_refund_status(refund: str, status: str):
@@ -132,6 +209,10 @@ def send_refund_webhook(refund: str, status: str):
 	"""The gateway reports a refund raised through this app as "Processed" or "Failed"."""
 	gateway_refund = frappe.get_doc("Gateway Refund", refund)
 	payment_request = frappe.get_doc("Gateway Payment Request", gateway_refund.payment_request)
+	if is_split_gateway(payment_request.gateway):
+		StubPayUClient.set_refund_status(gateway_refund.refund_id, PAYU_REFUND_STATUSES[status])
+		post_webhook(payment_request.gateway, payu_stub.build_refund_event(gateway_refund.refund_id), {})
+		return
 	post_refund_event(
 		payment_request,
 		gateway_refund.refund_id,
