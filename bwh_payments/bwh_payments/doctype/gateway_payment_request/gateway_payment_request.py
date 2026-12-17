@@ -24,6 +24,10 @@ class GatewayPaymentRequest(Document):
 	if TYPE_CHECKING:
 		from frappe.types import DF
 
+		from bwh_payments.bwh_payments.doctype.gateway_payment_split.gateway_payment_split import (
+			GatewayPaymentSplit,
+		)
+
 		amount: DF.Currency
 		cancel_url: DF.Data | None
 		company: DF.Link | None
@@ -41,11 +45,13 @@ class GatewayPaymentRequest(Document):
 		last_webhook_event_id: DF.Data | None
 		order_ref: DF.Data | None
 		order_url: DF.SmallText | None
+		redirect_to: DF.Data | None
 		ref_docname: DF.DynamicLink
 		ref_doctype: DF.Link
 		refund_amount: DF.Currency
 		refund_id: DF.SmallText | None
 		refund_payment_entries: DF.SmallText | None
+		splits: DF.Table[GatewayPaymentSplit]
 		status: DF.Literal[
 			"Pending", "Paid", "Not Paid", "Cancelled", "Expired", "Partially Refunded", "Refunded"
 		]

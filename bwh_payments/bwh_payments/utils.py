@@ -55,6 +55,21 @@ def get_gateway_settings(gateway: str):
 	)
 
 
+def supports_splits(gateway: str, currency: str) -> bool:
+	return gateway in get_available_payment_modes() and (
+		currency.strip().upper() in get_gateway_settings(gateway).split_currencies()
+	)
+
+
+def get_split_gateways() -> list[str]:
+	"""Enabled gateways that can split a payment, in at least one currency."""
+	return [
+		gateway
+		for gateway in get_available_payment_modes()
+		if get_gateway_settings(gateway).split_currencies()
+	]
+
+
 def get_gateway_settings_doctypes() -> list[str]:
 	"""Every `<Gateway> Gateway Settings` Single on the site, including another app's gateways."""
 	doctypes = frappe.get_all(

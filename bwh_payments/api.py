@@ -12,8 +12,10 @@ from bwh_payments.bwh_payments.utils import (
 	get_available_payment_modes,
 	get_gateway_settings,
 	get_gateway_settings_doctypes,
+	get_split_gateways,
 	resolve_payment_mode,
 	supports_currency,
+	supports_splits,
 )
 from bwh_payments.currency import from_minor_units, to_minor_units, validate_transaction_currency
 
@@ -25,10 +27,12 @@ __all__ = [
 	"get_gateway_options",
 	"get_gateways",
 	"get_payment_gateways",
+	"get_split_gateways",
 	"record_external_payment",
 	"record_external_refund",
 	"refund",
 	"resolve_payment_mode",
+	"supports_splits",
 	"sync_refunds",
 	"to_minor_units",
 	"validate_currency",

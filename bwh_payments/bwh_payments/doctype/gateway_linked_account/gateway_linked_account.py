@@ -1,0 +1,52 @@
+# Copyright (c) 2026, Build With Hussain and contributors
+# For license information, please see license.txt
+
+import frappe
+from frappe import _
+from frappe.model.document import Document
+
+from bwh_payments.bwh_payments.utils import get_gateway_settings
+
+
+class GatewayLinkedAccount(Document):
+	# begin: auto-generated types
+	# This code is auto-generated. Do not modify anything in this block.
+
+	from typing import TYPE_CHECKING
+
+	if TYPE_CHECKING:
+		from frappe.types import DF
+
+		account_id: DF.Data | None
+		gateway: DF.Link
+		gateway_reference: DF.JSON | None
+		gateway_status: DF.Data | None
+		ref_docname: DF.DynamicLink
+		ref_doctype: DF.Link
+		requirements: DF.JSON | None
+		status: DF.Literal["Pending", "Active", "Needs Clarification", "Suspended"]
+	# end: auto-generated types
+
+	def validate(self):
+		if self.is_new() and not get_gateway_settings(self.gateway).split_currencies():
+			frappe.throw(_("{0} cannot split payments").format(frappe.bold(self.gateway)))
+		self.validate_one_active_account()
+
+	def validate_one_active_account(self):
+		if self.status != "Active":
+			return
+		if frappe.db.exists(
+			"Gateway Linked Account",
+			{
+				"gateway": self.gateway,
+				"ref_doctype": self.ref_doctype,
+				"ref_docname": self.ref_docname,
+				"status": "Active",
+				"name": ("!=", self.name),
+			},
+		):
+			frappe.throw(
+				_("{0} already has an Active account on {1}").format(
+					frappe.bold(self.ref_docname), frappe.bold(self.gateway)
+				)
+			)

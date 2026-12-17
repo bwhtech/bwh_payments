@@ -34,11 +34,12 @@ IGNORE_TEST_RECORD_DEPENDENCIES = [
 ]
 
 
-def configure_payu_gateway():
+def configure_payu_gateway(enable_splits: int = 0):
 	settings = frappe.get_single("PayU Gateway Settings")
 	settings.update(
 		{
 			"enabled": 1,
+			"enable_splits": enable_splits,
 			"test_mode": 1,
 			"merchant_key": PAYU_KEY,
 			"merchant_salt": PAYU_SALT,
@@ -64,6 +65,7 @@ def remove_payu_gateway():
 	"""`create_request_log` and `create_refund` commit, so these tests escape the rollback."""
 	request_names = frappe.get_all("Gateway Payment Request", {"gateway": PAYU_GATEWAY}, pluck="name")
 	frappe.db.delete("Gateway Refund", {"payment_request": ["in", request_names]})
+	frappe.db.delete("Gateway Linked Account", {"gateway": PAYU_GATEWAY})
 	for request_name in request_names:
 		frappe.delete_doc(
 			"Gateway Payment Request", request_name, ignore_permissions=True, delete_permanently=True
@@ -85,6 +87,7 @@ def remove_payu_gateway():
 		"PayU Gateway Settings",
 		{
 			"enabled": 0,
+			"enable_splits": 0,
 			"merchant_key": "",
 			"merchant_salt": "",
 			"success_url": "",

@@ -60,10 +60,16 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		from frappe.types import DF
 
 		cancelled_url: DF.Data | None
+		default_business_category_id: DF.Int
+		default_business_sub_category_id: DF.Int
+		enable_splits: DF.Check
 		enabled: DF.Check
 		failure_url: DF.Data | None
+		hub_client_id: DF.Data | None
+		hub_client_secret: DF.Password | None
 		merchant_key: DF.Data
 		merchant_salt: DF.Password
+		parent_mid: DF.Data | None
 		success_url: DF.Data | None
 		test_mode: DF.Check
 	# end: auto-generated types
@@ -79,6 +85,9 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 
 	def supported_currencies(self) -> tuple[str, ...]:
 		return PAYU_SUPPORTED_CURRENCIES
+
+	def split_currencies(self) -> tuple[str, ...]:
+		return PAYU_SUPPORTED_CURRENCIES if self.enable_splits else ()
 
 	def create_session(
 		self,
