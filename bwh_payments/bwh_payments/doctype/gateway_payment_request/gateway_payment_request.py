@@ -9,7 +9,6 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils.data import add_to_date, cstr, flt, get_datetime, now_datetime
-from frappe.utils.user import get_users_with_role
 
 from bwh_payments.base_class import CheckoutSession, RefundResult, SplitTransfer
 from bwh_payments.bwh_payments.checkout import get_return_url
@@ -315,14 +314,23 @@ class GatewayPaymentRequest(Document):
 		if not failed:
 			return
 
-		frappe.sendmail(
-			recipients=get_users_with_role("System Manager"),
-			subject=_("{0} never confirmed the splits of {1}").format(self.gateway, self.name),
-			message=_(
-				"{0} has not confirmed splits {1} of payment request {2} {3} hours after the payment. Check the"
-				" payment on the gateway's dashboard."
-			).format(self.gateway, ", ".join(failed), self.name, SPLIT_CONFIRMATION_HOURS),
-		)
+		# Committed first, so a mail that cannot be sent never rolls the failure back to be alerted again.
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+		try:
+			frappe.sendmail(
+				recipients=get_system_manager_emails(),
+				subject=_("{0} never confirmed the splits of {1}").format(self.gateway, self.name),
+				message=_(
+					"{0} has not confirmed splits {1} of payment request {2} {3} hours after the payment. Check"
+					" the payment on the gateway's dashboard."
+				).format(self.gateway, ", ".join(failed), self.name, SPLIT_CONFIRMATION_HOURS),
+			)
+		except Exception:
+			frappe.log_error(
+				title=_("Could not send the unconfirmed split alert for {0}").format(self.name),
+				reference_doctype=self.doctype,
+				reference_name=self.name,
+			)
 
 	def get_unrefunded_amount(self) -> float:
 		precision = get_minor_unit_exponent(self.currency_code)
@@ -646,6 +654,17 @@ def sync_splits():
 		"update_pending_refunds",
 	)
 	run_on_requests(requests, "update_splits")
+
+
+def get_system_manager_emails() -> list[str]:
+	users = frappe.get_all(
+		"Has Role", filters={"role": "System Manager", "parenttype": "User"}, pluck="parent"
+	)
+	return frappe.get_all(
+		"User",
+		filters={"name": ["in", [*users, "Administrator"]], "enabled": 1, "email": ["is", "set"]},
+		pluck="email",
+	)
 
 
 def run_on_requests(requests: list[str], method: str):

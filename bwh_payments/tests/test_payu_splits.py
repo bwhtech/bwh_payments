@@ -326,6 +326,33 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		self.assertEqual((split.status, split.gateway_status), ("Failed", "not_confirmed"))
 		sendmail.assert_called_once()
 
+	def test_the_alert_goes_to_system_manager_emails_after_the_failure_is_committed(self):
+		payment_request = make_split_request(hold_days=2)
+		StubPayUClient.splits.pop(pay(payment_request))
+		events = []
+		split = payment_request.splits[0].name
+
+		def commit():
+			events.append(("commit", frappe.db.get_value("Gateway Payment Split", split, "status")))
+
+		def sendmail(**kwargs):
+			events.append(("sendmail", kwargs["recipients"]))
+			raise frappe.OutgoingEmailError("SMTP down")
+
+		with (
+			patch.object(frappe.db, "commit", side_effect=commit),
+			patch("frappe.sendmail", side_effect=sendmail),
+			self.freeze_time(add_to_date(now_datetime(), hours=25)),
+		):
+			update_splits(payment_request)
+
+		recipients = next(value for event, value in events if event == "sendmail")
+		self.assertIn(frappe.db.get_value("User", "Administrator", "email"), recipients)
+		self.assertNotIn("Administrator", recipients)
+		self.assertLess(events.index(("commit", "Failed")), [event for event, _ in events].index("sendmail"))
+		self.assertEqual(get_split(payment_request).status, "Failed")
+		self.assertTrue(frappe.get_all("Error Log", {"reference_name": payment_request.name}))
+
 	def test_a_failed_split_payu_lists_later_is_held_again(self):
 		payment_request = make_split_request(hold_days=2)
 		mihpayid = pay(payment_request)
