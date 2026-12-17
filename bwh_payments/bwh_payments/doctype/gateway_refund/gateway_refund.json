@@ -40,7 +40,8 @@
    "in_standard_filter": 1,
    "label": "Status",
    "options": "Pending\nProcessed\nFailed",
-   "read_only": 1
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "amount",
@@ -106,7 +107,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-18 03:33:11.175875",
+ "modified": "2026-12-18 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "BWH Payments",
  "name": "Gateway Refund",

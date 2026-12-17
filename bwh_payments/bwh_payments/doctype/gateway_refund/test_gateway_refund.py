@@ -39,6 +39,9 @@ class TestGatewayRefund(IntegrationTestCase):
 		payment_request.sync_status()
 		return payment_request
 
+	def test_status_is_indexed_for_the_pending_refund_lookups(self):
+		self.assertTrue(frappe.db.sql("SHOW INDEX FROM `tabGateway Refund` WHERE Column_name = 'status'"))
+
 	def test_a_refund_is_recorded_with_the_gateway_id_and_the_callers_reference(self):
 		payment_request = self.make_paid_request()
 
