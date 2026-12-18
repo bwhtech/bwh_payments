@@ -145,10 +145,7 @@ def fresh_named_lock(name: str, timeout: int = 30):
 	session's work under the same lock. The commit on entry starts a fresh one; the commit on success keeps
 	the work done under the lock before it is released.
 	"""
-	acquire_named_lock(name, timeout)
-	try:
+	with named_lock(name, timeout):
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 		yield
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-	finally:
-		release_named_lock(name)
