@@ -608,8 +608,6 @@ class GatewayPaymentRequest(Document):
 	def update_pending_refunds(self):
 		"""Ask the gateway about every Pending refund, for when a refund webhook never arrived."""
 		settings = self.get_gateway_settings()
-		self.resend_split_refunds()
-
 		for name in frappe.get_all(
 			"Gateway Refund",
 			filters={"payment_request": self.name, "status": "Pending", "refund_id": ["is", "set"]},
@@ -620,6 +618,10 @@ class GatewayPaymentRequest(Document):
 			if result:
 				refund.apply_gateway_status(RefundResult.model_validate(result).status)
 
+		# After the polling, so a gateway that does not answer a resend cannot stop it. Only a split payment
+		# takes the lock and commits.
+		if self.splits:
+			self.resend_split_refunds()
 		self.record_unknown_refunds(settings)
 
 	def resend_split_refunds(self):
@@ -644,9 +646,18 @@ class GatewayPaymentRequest(Document):
 				try:
 					self.send_refund(refund, split_refunds, resend=True)
 				except GatewayUnavailableError:
-					raise
+					# Not held: the next sync sends it again.
+					frappe.clear_last_message()
+					frappe.log_error(
+						title=_("{0} did not answer split refund {1}").format(self.gateway, refund.name),
+						reference_doctype=refund.doctype,
+						reference_name=refund.name,
+					)
+					continue
 				except Exception as error:
 					self.hold_refused_resend(refund, error)
+					continue
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 	def hold_refused_resend(self, refund, error: Exception):
 		"""PayU may have taken the first send and now refuses the same `var2` again. Failing the refund would

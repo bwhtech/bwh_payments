@@ -606,6 +606,81 @@ class TestSplitRefunds(PayUSplitTestCase):
 
 		self.assertTrue(held and all(held))
 
+	def send_unanswered(self, payment_request, amount: float):
+		with (
+			patch.object(
+				StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")
+			),
+			self.assertRaises(GatewayUnavailableError),
+		):
+			payment_request.create_refund(amount)
+		return frappe.get_last_doc("Gateway Refund", {"payment_request": payment_request.name})
+
+	def test_a_payu_outage_on_resend_still_polls_and_retries_on_the_next_sync(self):
+		payment_request = self.make_held_split()
+		answered = payment_request.create_refund(100)
+		unanswered = self.send_unanswered(payment_request, 200)
+		StubPayUClient.set_refund_status(answered.refund_id, "SUCCESS")
+
+		with patch.object(
+			StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")
+		):
+			payment_request.reload().update_pending_refunds()
+
+		self.assertEqual(answered.reload().status, "Processed")
+		unanswered.reload()
+		self.assertEqual((unanswered.status, unanswered.error), ("Pending", None))
+		self.assertTrue(frappe.get_all("Error Log", {"reference_name": unanswered.name}))
+
+		payment_request.reload().update_pending_refunds()
+		self.assertTrue(unanswered.reload().refund_id)
+
+	def test_each_resent_split_refund_is_committed_once_payu_takes_it(self):
+		payment_request = self.make_held_split()
+		self.send_unanswered(payment_request, 100)
+		self.send_unanswered(payment_request, 200)
+		events = []
+		refund = StubPayUClient.refund
+
+		def send(client, *args, **kwargs):
+			events.append("send")
+			return refund(client, *args, **kwargs)
+
+		with (
+			patch.object(StubPayUClient, "refund", send),
+			patch.object(
+				frappe.db,
+				"commit",
+				side_effect=lambda: events.append(
+					frappe.db.count(
+						"Gateway Refund",
+						{"payment_request": payment_request.name, "refund_id": ["is", "set"]},
+					)
+				),
+			),
+		):
+			payment_request.reload().update_pending_refunds()
+
+		second_send = [index for index, event in enumerate(events) if event == "send"][1]
+		self.assertIn(1, events[:second_send])
+
+	def test_syncing_a_payment_without_splits_takes_no_lock_and_commits_nothing(self):
+		payment_request = create_payment("Currency", "INR", 1000, "INR", PAYU_GATEWAY, **CUSTOMER)
+		pay(payment_request)
+		refund = payment_request.create_refund(40)
+		StubPayUClient.set_refund_status(refund.refund_id, "SUCCESS")
+		commits = []
+
+		with (
+			patch.object(frappe.db, "commit", side_effect=lambda: commits.append(True)),
+			patch.object(GatewayPaymentRequest, "resend_split_refunds") as resend_split_refunds,
+		):
+			payment_request.reload().update_pending_refunds()
+
+		self.assertEqual(commits, [])
+		resend_split_refunds.assert_not_called()
+		self.assertEqual(refund.reload().status, "Processed")
+
 	def test_a_resent_split_refund_payu_refuses_stays_pending_for_a_person(self):
 		payment_request = self.make_held_split()
 		with (
