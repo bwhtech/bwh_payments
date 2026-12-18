@@ -267,7 +267,7 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 			"pancard_name": details.legal_name,
 			"business_name": details.legal_name,
 			"operating_address": {
-				"address_line": ", ".join(filter(None, (address.line1, address.line2))),
+				"address_line": ", ".join(line for line in (address.line1, address.line2) if line),
 				"city": address.city,
 				"state": address.state,
 				"pincode": address.postal_code,
