@@ -333,6 +333,26 @@ class TestSplitLifecycle(PayUSplitTestCase):
 		self.assertEqual(get_split(payment_request).status, "Held")
 		self.assertEqual(StubPayUClient.released, [])
 
+	def test_a_split_to_an_account_no_longer_active_waits_and_alerts_once(self):
+		payment_request = make_split_request(hold_days=0)
+		pay(payment_request)
+		account = payment_request.splits[0].linked_account
+		frappe.db.set_value("Gateway Linked Account", account, "status", "Suspended")
+
+		with patch("frappe.sendmail") as sendmail:
+			update_splits(payment_request)
+			sync_splits()
+
+		split = get_split(payment_request)
+		self.assertEqual((split.status, split.gateway_status), ("Held", "account_not_active"))
+		self.assertEqual(StubPayUClient.released, [])
+		sendmail.assert_called_once()
+
+		frappe.db.set_value("Gateway Linked Account", account, "status", "Active")
+		sync_splits()
+
+		self.assertEqual(get_split(payment_request).status, "Settled")
+
 	def test_a_release_without_the_payu_id_is_refused(self):
 		payment_request = make_split_request(hold_days=0)
 		payment_request.gateway_transaction_ref = None

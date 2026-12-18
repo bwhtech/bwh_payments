@@ -23,6 +23,8 @@ SPLIT_CONFIRMATION_HOURS = 24
 UNCONFIRMED_SPLIT_STATUS = "not_confirmed"
 # A refund took more from the payment than the platform's share, so the payee holds money that is not theirs.
 REFUND_EXCEEDS_PLATFORM_STATUS = "refund_exceeds_platform"
+# The payee's linked account is not Active, so the split waits until it is.
+ACCOUNT_NOT_ACTIVE_STATUS = "account_not_active"
 
 
 class SplitAlreadySettledError(frappe.ValidationError):
@@ -284,6 +286,8 @@ class GatewayPaymentRequest(Document):
 			if taken[split.name] >= to_minor_units(split.amount, self.currency_code):
 				continue
 			if split.status == "Held" and get_datetime(split.hold_until) <= now:
+				if not self.is_payee_active(split):
+					continue
 				# The next sync retries a failed release; the other splits must not wait for it.
 				self.apply_split_transfers(
 					_("Could not release split {0}").format(split.name),
@@ -292,6 +296,22 @@ class GatewayPaymentRequest(Document):
 				)
 				# PayU has no un-release, so a later failure must not roll back the Settled status.
 				frappe.db.commit()  # nosemgrep: frappe-manual-commit
+
+	def is_payee_active(self, split) -> bool:
+		"""A split goes only to an Active payee. The first time one is not, the System Managers hear of it."""
+		if frappe.db.get_value("Gateway Linked Account", split.linked_account, "status") == "Active":
+			return True
+		if split.gateway_status != ACCOUNT_NOT_ACTIVE_STATUS:
+			split.db_set("gateway_status", ACCOUNT_NOT_ACTIVE_STATUS)
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit
+			self.alert_system_managers(
+				_("Split {0} waits for an Active payee").format(split.name),
+				_(
+					"Linked account {0} is not Active, so split {1} of payment request {2} is not released."
+					" It is released once the account is Active again."
+				).format(split.linked_account, split.name, self.name),
+			)
+		return False
 
 	def get_platform_share(self) -> int:
 		"""What the platform keeps of the payment, in minor units. A Failed split stays with the platform."""
