@@ -22,6 +22,8 @@ WEBHOOK_WRITABLE_STATUSES = ("Paid", "Not Paid", "Cancelled", "Expired")
 # A split the gateway still does not list this long after the payment needs a person to look at it.
 SPLIT_CONFIRMATION_HOURS = 24
 UNCONFIRMED_SPLIT_STATUS = "not_confirmed"
+# A refund took more from the payment than the platform's share, so the payee holds money that is not theirs.
+REFUND_EXCEEDS_PLATFORM_STATUS = "refund_exceeds_platform"
 
 
 class SplitAlreadySettledError(frappe.ValidationError):
@@ -274,6 +276,10 @@ class GatewayPaymentRequest(Document):
 		if frappe.db.exists("Gateway Refund", {"payment_request": self.name, "status": "Pending"}):
 			return
 		taken = self.get_split_taken()
+		# PayU releases a split whole, so no split is released while a refund reaches into one.
+		if self.get_unallocated_refund(taken) > self.get_platform_share():
+			self.hold_splits_for_refund()
+			return
 		now = now_datetime()
 		for split in self.splits:
 			if taken[split.name] >= to_minor_units(split.amount, self.currency_code):
@@ -287,6 +293,47 @@ class GatewayPaymentRequest(Document):
 				)
 				# PayU has no un-release, so a later failure must not roll back the Settled status.
 				frappe.db.commit()  # nosemgrep: frappe-manual-commit
+
+	def get_platform_share(self) -> int:
+		"""What the platform keeps of the payment, in minor units. A Failed split stays with the platform."""
+		currency = self.currency_code
+		return to_minor_units(self.amount, currency) - sum(
+			to_minor_units(split.amount, currency) for split in self.splits if split.status != "Failed"
+		)
+
+	def get_unallocated_refund(self, taken: dict[str, int]) -> int:
+		"""Refunded in minor units that no split gave back, e.g. a plain or external refund."""
+		return to_minor_units(self.refund_amount, self.currency_code) - sum(taken.values())
+
+	def hold_splits_for_refund(self):
+		held = [
+			split
+			for split in self.splits
+			if split.status == "Held" and split.gateway_status != REFUND_EXCEEDS_PLATFORM_STATUS
+		]
+		if not held:
+			return
+		for split in held:
+			split.db_set("gateway_status", REFUND_EXCEEDS_PLATFORM_STATUS)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+		self.alert_system_managers(
+			_("Splits of {0} are held after a refund").format(self.name),
+			_(
+				"Refunds on payment request {0} took more than the platform's share, so splits {1} are not"
+				" released. Recover the difference from the payee before releasing them on the gateway."
+			).format(self.name, ", ".join(split.name for split in held)),
+		)
+
+	def alert_system_managers(self, subject: str, message: str):
+		"""Email the System Managers. A mail that cannot be sent is logged and never raises."""
+		try:
+			frappe.sendmail(recipients=get_system_manager_emails(), subject=subject, message=message)
+		except Exception:
+			frappe.log_error(
+				title=_("Could not send the alert: {0}").format(subject),
+				reference_doctype=self.doctype,
+				reference_name=self.name,
+			)
 
 	def apply_split_transfers(self, error_title: str, get_transfers, splits: list):
 		"""Apply what the gateway reports to `splits` only, so a settled sibling is never moved back."""
@@ -316,21 +363,13 @@ class GatewayPaymentRequest(Document):
 
 		# Committed first, so a mail that cannot be sent never rolls the failure back to be alerted again.
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-		try:
-			frappe.sendmail(
-				recipients=get_system_manager_emails(),
-				subject=_("{0} never confirmed the splits of {1}").format(self.gateway, self.name),
-				message=_(
-					"{0} has not confirmed splits {1} of payment request {2} {3} hours after the payment. Check"
-					" the payment on the gateway's dashboard."
-				).format(self.gateway, ", ".join(failed), self.name, SPLIT_CONFIRMATION_HOURS),
-			)
-		except Exception:
-			frappe.log_error(
-				title=_("Could not send the unconfirmed split alert for {0}").format(self.name),
-				reference_doctype=self.doctype,
-				reference_name=self.name,
-			)
+		self.alert_system_managers(
+			_("{0} never confirmed the splits of {1}").format(self.gateway, self.name),
+			_(
+				"{0} has not confirmed splits {1} of payment request {2} {3} hours after the payment. Check"
+				" the payment on the gateway's dashboard."
+			).format(self.gateway, ", ".join(failed), self.name, SPLIT_CONFIRMATION_HOURS),
+		)
 
 	def get_unrefunded_amount(self) -> float:
 		precision = get_minor_unit_exponent(self.currency_code)

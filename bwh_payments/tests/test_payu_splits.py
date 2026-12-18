@@ -648,6 +648,40 @@ class TestSplitRefunds(PayUSplitTestCase):
 
 		self.assertEqual(calls, ["refunds", "splits"])
 
+	def test_a_refund_beyond_the_platform_share_holds_the_release_and_alerts_once(self):
+		payment_request = self.make_held_split()
+		payment_request.record_external_refund("rfnd_dashboard", 200).apply_gateway_status("processed")
+
+		with patch("frappe.sendmail") as sendmail, self.freeze_time(add_to_date(now_datetime(), days=3)):
+			sync_splits()
+			sync_splits()
+
+		split = get_split(payment_request)
+		self.assertEqual((split.status, split.gateway_status), ("Held", "refund_exceeds_platform"))
+		self.assertEqual(StubPayUClient.released, [])
+		sendmail.assert_called_once()
+
+	def test_a_refund_within_the_platform_share_still_releases(self):
+		payment_request = self.make_held_split()
+		payment_request.record_external_refund("rfnd_dashboard", 100).apply_gateway_status("processed")
+
+		with self.freeze_time(add_to_date(now_datetime(), days=3)):
+			sync_splits()
+
+		self.assertEqual(get_split(payment_request).status, "Settled")
+
+	def test_a_split_held_again_after_a_plain_refund_is_not_released(self):
+		payment_request = self.make_held_split()
+		payment_request.splits[0].db_set({"status": "Failed", "gateway_status": "not_confirmed"})
+		self.settle(payment_request.reload().create_refund(200))
+
+		with patch("frappe.sendmail"), self.freeze_time(add_to_date(now_datetime(), days=3)):
+			sync_splits()
+
+		split = get_split(payment_request)
+		self.assertEqual((split.status, split.gateway_status), ("Held", "refund_exceeds_platform"))
+		self.assertEqual(StubPayUClient.released, [])
+
 	def test_a_refund_with_every_split_failed_is_a_plain_refund(self):
 		payment_request = self.make_held_split()
 		payment_request.splits[0].db_set({"status": "Failed", "gateway_status": "not_confirmed"})
