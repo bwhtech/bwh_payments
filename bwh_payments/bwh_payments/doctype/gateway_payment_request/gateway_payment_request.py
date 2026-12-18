@@ -480,7 +480,10 @@ class GatewayPaymentRequest(Document):
 				"amount": amount,
 				"reference": reference,
 				"payment_entry": payment_entry,
-				"split_refunds": split_refunds and [asdict(split_refund) for split_refund in split_refunds],
+				# None marks a plain refund, even on a split payment.
+				"split_refunds": [asdict(split_refund) for split_refund in split_refunds]
+				if split_refunds
+				else None,
 			}
 		).insert(ignore_permissions=True)
 		# Committed before the slow gateway call, which releases the row lock: from here the Pending
@@ -506,7 +509,7 @@ class GatewayPaymentRequest(Document):
 		refund.apply_gateway_result(RefundResult.model_validate(result or {}))
 		return refund
 
-	def allocate_split_refund(self, amount: float) -> list[SplitRefund]:
+	def allocate_split_refund(self, amount: float) -> list[SplitRefund] | None:
 		self.lock_split_rows()
 		if any(split.status == "Settled" for split in self.splits):
 			raise SplitAlreadySettledError(
@@ -517,7 +520,7 @@ class GatewayPaymentRequest(Document):
 
 		# No split can give anything back, so the refund comes from the platform alone.
 		if all(split.status == "Failed" for split in self.splits):
-			return []
+			return None
 
 		currency = self.currency_code
 		taken = self.get_split_taken()
@@ -597,6 +600,9 @@ class GatewayPaymentRequest(Document):
 			):
 				refund = frappe.get_doc("Gateway Refund", name)
 				split_refunds = [SplitRefund(**row) for row in frappe.parse_json(refund.split_refunds)]
+				# A plain refund has no split rows, so it is never sent as a split refund.
+				if not split_refunds:
+					continue
 				try:
 					self.send_refund(refund, split_refunds, resend=True)
 				except GatewayUnavailableError:

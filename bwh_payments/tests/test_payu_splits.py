@@ -703,7 +703,7 @@ class TestSplitRefunds(PayUSplitTestCase):
 
 		self.assertNotIn("var8", StubPayUClient.created_refunds[-1])
 		self.assertNotEqual(StubPayUClient.created_refunds[-1]["var2"], refund.name)
-		self.assertFalse(refund.split_refunds)
+		self.assertIsNone(refund.reload().split_refunds)
 
 	def test_a_refund_after_release_is_refused_without_a_gateway_call(self):
 		payment_request = self.make_held_split(hold_days=0)
