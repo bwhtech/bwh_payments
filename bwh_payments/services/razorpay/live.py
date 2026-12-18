@@ -20,8 +20,9 @@ RAZORPAY_HEADERS = {"accept": "application/json", "Content-Type": "application/j
 SETTINGS_DOCTYPE = "Razorpay Gateway Settings"
 TIMEOUT_SECONDS = 30
 REFUND_IDEMPOTENCY_HEADER = "X-Refund-Idempotency"
+# 408: the request timed out, Razorpay may still make the refund.
 # 409: a request with the same idempotency key is still in progress.
-TRANSIENT_STATUS_CODES = (409, 429)
+TRANSIENT_STATUS_CODES = (408, 409, 429)
 
 
 class LiveRazorpayClient(BaseRazorpayClient):
@@ -101,9 +102,9 @@ def get_error_class(exception: Exception) -> type[frappe.ValidationError]:
 	response = getattr(exception, "response", None)
 	if response is None:
 		return GatewayUnavailableError if isinstance(exception, RequestException) else frappe.ValidationError
-	if response.status_code >= 500 or response.status_code in TRANSIENT_STATUS_CODES:
-		return GatewayUnavailableError
-	return GatewayRefusedError
+	if 400 <= response.status_code < 500 and response.status_code not in TRANSIENT_STATUS_CODES:
+		return GatewayRefusedError
+	return GatewayUnavailableError
 
 
 def read_response(url: str, response) -> dict:

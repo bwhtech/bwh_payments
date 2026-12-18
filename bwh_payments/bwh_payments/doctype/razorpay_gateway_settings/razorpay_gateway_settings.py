@@ -330,7 +330,12 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 		)
 		status = read_refund_status(refund)
 		if status == RAZORPAY_FAILED_REFUND_STATUS:
-			frappe.throw(_("Refund failed with status: {0}").format(refund.status), GatewayRefusedError)
+			try:
+				frappe.throw(_("Refund failed with status: {0}").format(refund.status), GatewayRefusedError)
+			except GatewayRefusedError as error:
+				# Kept so its refund.failed webhook finds this refund instead of recording a second one.
+				error.refund_id = refund.id
+				raise
 
 		if refund.amount is not None:
 			amount = flt(from_minor_units(refund.amount, currency))

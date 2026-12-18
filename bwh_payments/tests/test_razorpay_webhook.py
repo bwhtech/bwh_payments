@@ -16,7 +16,7 @@ from bwh_payments.bwh_payments.doctype.razorpay_gateway_settings.test_razorpay_g
 	RazorpayTestCase,
 	make_razorpay_payment_request,
 )
-from bwh_payments.services import GatewayUnavailableError
+from bwh_payments.services import GatewayRefusedError, GatewayUnavailableError
 from bwh_payments.services.razorpay.stub import (
 	StubRazorpayClient,
 	build_payment_link_event,
@@ -162,6 +162,22 @@ class TestRazorpayWebhookSpine(RazorpayTestCase):
 		payment_request.reload()
 		self.assertEqual(refund.status, "Failed")
 		self.assertEqual(payment_request.get_remaining_refundable_amount(), 100)
+
+	def test_a_refund_razorpay_fails_at_once_is_not_recorded_again_by_its_webhook(self):
+		payment_request = self.make_paid_request()
+		StubRazorpayClient.next_refund_status = "failed"
+		with self.assertRaises(GatewayRefusedError):
+			payment_request.create_refund(100)
+		[refund] = frappe.get_all(
+			"Gateway Refund", filters={"payment_request": payment_request.name}, fields=["refund_id"]
+		)
+		self.assertTrue(refund.refund_id)
+
+		self.post_refund_event(
+			refund.refund_id, payment_request.gateway_transaction_ref, "failed", 10000, "evt_rfnd_failed_now"
+		)
+
+		self.assertEqual(frappe.db.count("Gateway Refund", {"payment_request": payment_request.name}), 1)
 
 	def test_a_refund_raised_in_the_razorpay_dashboard_is_recorded_against_its_payment(self):
 		payment_request = self.make_paid_request()

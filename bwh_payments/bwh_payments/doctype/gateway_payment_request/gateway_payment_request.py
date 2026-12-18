@@ -8,7 +8,12 @@ from frappe.utils.data import cstr, flt
 
 from bwh_payments.base_class import CheckoutSession, EmbeddedCheckout, RefundResult
 from bwh_payments.bwh_payments.checkout import get_return_url
-from bwh_payments.bwh_payments.utils import is_local_path, reload_for_update, without_commits
+from bwh_payments.bwh_payments.utils import (
+	is_local_path,
+	reload_for_update,
+	run_as_administrator,
+	without_commits,
+)
 from bwh_payments.currency import get_minor_unit_exponent
 from bwh_payments.services import GatewayRefusedError
 
@@ -153,7 +158,9 @@ class GatewayPaymentRequest(Document):
 		self.validate_embedded_checkout()
 		if self.status == "Pending":
 			status = self.get_gateway_settings().verify_embedded_payment(self.order_ref, payload)
-			self.apply_webhook_status(status)
+			# The pay page is often a guest's, and settling the order downstream needs a real user.
+			with run_as_administrator():
+				self.apply_webhook_status(status)
 		return self.status
 
 	def validate_embedded_checkout(self):
@@ -344,7 +351,7 @@ class GatewayPaymentRequest(Document):
 			if not is_refusal(settings, error):
 				raise
 			start_answer_transaction()
-			return error if refund.mark_failed(str(error)) else None
+			return error if refund.mark_failed(str(error), getattr(error, "refund_id", None)) else None
 		start_answer_transaction()
 		refund.apply_gateway_result(result)
 		return None
@@ -399,6 +406,8 @@ class GatewayPaymentRequest(Document):
 		results = [
 			RefundResult.model_validate(result) for result in settings.list_refunds(self.order_ref) or []
 		]
+		if not results:
+			return
 		# Under the lock, so a refund webhook recording the same refund meanwhile is seen here.
 		self.lock_row()
 		# One of our refunds still waiting for its id may be among them; recording it now would count it twice.

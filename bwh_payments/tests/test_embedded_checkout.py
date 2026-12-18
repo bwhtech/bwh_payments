@@ -103,6 +103,21 @@ class TestEmbeddedCheckout(RazorpayTestCase):
 		request.reload()
 		self.assertEqual((request.status, request.gateway_transaction_ref), ("Paid", payment_id))
 
+	def test_a_guest_pay_page_settles_the_order_as_administrator(self):
+		request = self.create_embedded_payment()
+		payment_id = StubRazorpayClient.pay(request.order_ref)
+		settled_by = []
+		with patch.object(
+			Currency,
+			"on_payment_authorized",
+			create=True,
+			side_effect=lambda status: settled_by.append(frappe.session.user),
+		):
+			frappe.set_user("Guest")  # nosemgrep: frappe-setuser
+			self.addCleanup(frappe.set_user, "Administrator")
+			confirm_embedded_payment(request.name, self.checkout_result(request, payment_id))
+		self.assertEqual((settled_by, frappe.session.user), (["Administrator"], "Guest"))
+
 	def test_a_forged_signature_is_rejected(self):
 		request = self.create_embedded_payment()
 		payment_id = StubRazorpayClient.pay(request.order_ref)

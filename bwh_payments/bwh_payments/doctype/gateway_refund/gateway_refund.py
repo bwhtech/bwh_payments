@@ -95,11 +95,12 @@ class GatewayRefund(Document):
 		self.save(ignore_permissions=True)
 		return True
 
-	def mark_failed(self, error: str) -> bool:
+	def mark_failed(self, error: str, refund_id: str | None = None) -> bool:
 		"""A refund another worker settled meanwhile keeps that outcome."""
 		self.lock_row()
 		if self.status != "Pending":
 			return False
+		self.refund_id = refund_id or self.refund_id
 		self.status = "Failed"
 		self.error = error
 		self.save(ignore_permissions=True)

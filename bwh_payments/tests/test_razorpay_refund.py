@@ -60,7 +60,7 @@ class TestLiveRazorpayRefund(IntegrationTestCase):
 				self.refund(side_effect=error)
 
 	def test_a_server_error_or_a_refund_still_in_progress_is_unavailable(self):
-		for status_code in (409, 429, 500, 503):
+		for status_code in (408, 409, 429, 500, 503):
 			with self.subTest(status_code=status_code), self.assertRaises(GatewayUnavailableError):
 				self.refund(return_value=razorpay_error(status_code, "Please try again"))
 
