@@ -42,7 +42,9 @@
   "refund_section",
   "refund_amount",
   "refund_id",
-  "refund_payment_entries"
+  "refund_payment_entries",
+  "splits_section",
+  "splits"
  ],
  "fields": [
   {
@@ -291,12 +293,24 @@
    "fieldtype": "Small Text",
    "label": "Refunded Payment Entries",
    "read_only": 1
+  },
+  {
+   "fieldname": "splits_section",
+   "fieldtype": "Section Break",
+   "label": "Splits"
+  },
+  {
+   "fieldname": "splits",
+   "fieldtype": "Table",
+   "label": "Splits",
+   "options": "Gateway Payment Split",
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-22 12:00:00.000000",
+ "modified": "2026-12-18 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "BWH Payments",
  "name": "Gateway Payment Request",

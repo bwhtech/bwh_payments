@@ -20,7 +20,12 @@ from bwh_payments.base_class import (
 	RefundResult,
 	WebhookEvent,
 )
-from bwh_payments.bwh_payments.utils import add_reference_id, get_localised_url
+from bwh_payments.bwh_payments.utils import (
+	acquire_named_lock,
+	add_reference_id,
+	get_localised_url,
+	release_named_lock,
+)
 from bwh_payments.currency import get_minor_unit_exponent, validate_transaction_currency
 from bwh_payments.services.braintree.base import BaseBraintreeClient, BraintreeResult, BraintreeTransaction
 from bwh_payments.services.braintree.live import LiveBraintreeClient
@@ -222,20 +227,20 @@ class BraintreeGatewaySettings(Document, PaymentGatewayBase):
 	def cancel_session(self, session_id: str) -> bool:
 		# Our page is the only way to pay, so holding the session lock until the caller commits its
 		# Cancelled status means `pay()` cannot charge in between.
-		acquire_session_lock(session_id)
+		acquire_named_lock(get_session_lock_name(session_id), SESSION_LOCK_TIMEOUT)
 		try:
 			transactions = self.get_client().search_sales(session_id)
 		except Exception:
-			release_session_lock(session_id)
+			release_named_lock(get_session_lock_name(session_id))
 			raise
 
 		if any(transaction.status in BRAINTREE_UNCANCELLABLE_STATUSES for transaction in transactions):
-			release_session_lock(session_id)
+			release_named_lock(get_session_lock_name(session_id))
 			return False
 
 		# Registered after the searches above: their request logs commit, and that would release it early.
-		frappe.db.after_commit.add(lambda: release_session_lock(session_id))
-		frappe.db.after_rollback.add(lambda: release_session_lock(session_id))
+		frappe.db.after_commit.add(lambda: release_named_lock(get_session_lock_name(session_id)))
+		frappe.db.after_rollback.add(lambda: release_named_lock(get_session_lock_name(session_id)))
 		return True
 
 	def refund_payment(self, session_id: str, amount: float, currency: str | None = None) -> RefundResult:
@@ -299,18 +304,6 @@ class BraintreeGatewaySettings(Document, PaymentGatewayBase):
 			if transaction.status in BRAINTREE_PAID_STATUSES:
 				return transaction
 		return None
-
-
-def acquire_session_lock(session_id: str):
-	"""A MariaDB named lock: unlike a row lock it survives the commits `create_request_log` makes."""
-	if not frappe.db.sql(
-		"SELECT GET_LOCK(%s, %s)", (get_session_lock_name(session_id), SESSION_LOCK_TIMEOUT)
-	)[0][0]:
-		frappe.throw(_("Another payment attempt for this order is in progress. Please wait and retry."))
-
-
-def release_session_lock(session_id: str):
-	frappe.db.sql("SELECT RELEASE_LOCK(%s)", (get_session_lock_name(session_id),))
 
 
 def get_session_lock_name(session_id: str) -> str:
@@ -397,7 +390,7 @@ def pay(session: str, nonce: str) -> dict:
 	Returns `{"redirect_url"}` once paid, or `{"error"}` for a decline the shopper can retry.
 	"""
 	get_payable_request(session)
-	acquire_session_lock(session)
+	acquire_named_lock(get_session_lock_name(session), SESSION_LOCK_TIMEOUT)
 	try:
 		# Nothing is written yet. A fresh snapshot after the wait, or MariaDB's snapshot isolation fails
 		# the row lock below with "Record has changed" once the first attempt commits.
@@ -407,7 +400,7 @@ def pay(session: str, nonce: str) -> dict:
 		frappe.db.commit()  # nosemgrep
 		return result
 	finally:
-		release_session_lock(session)
+		release_named_lock(get_session_lock_name(session))
 
 
 def charge_request(payment_request, nonce: str) -> dict:
