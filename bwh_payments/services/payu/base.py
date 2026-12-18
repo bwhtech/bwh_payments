@@ -54,7 +54,6 @@ class PayUChildMerchant(GatewayModel):
 class PayUSubAccount(GatewayModel):
 	"""A child merchant as PayU's sub-account listing shows it."""
 
-	mid: str | None = None
 	onboarding_completed: bool = False
 	pg_key: str | None = None
 	rejection_reasons: list[dict] = Field(default_factory=list)

@@ -112,7 +112,6 @@ class StubPayUClient(BasePayUClient):
 		cls, mid: str, onboarding_completed: bool, pg_key: str | None, rejection_reasons: list[dict]
 	):
 		cls.sub_accounts[mid] = PayUSubAccount(
-			mid=mid,
 			onboarding_completed=onboarding_completed,
 			pg_key=pg_key,
 			rejection_reasons=rejection_reasons,
