@@ -527,23 +527,25 @@ class GatewayPaymentRequest(Document):
 		# Committed before the slow gateway call, which releases the row lock: from here the Pending
 		# refund holds its amount against any concurrent refund.
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-		return self.send_refund(refund, split_refunds)
-
-	def send_refund(self, refund, split_refunds: list[SplitRefund] | None, resend: bool = False):
-		# Passed only with splits, so gateways without split support keep their signature.
-		split_arguments = {"reference": refund.name, "split_refunds": split_refunds} if split_refunds else {}
 		try:
-			result = self.get_gateway_settings().refund_payment(
-				self.order_ref, flt(refund.amount), self.currency_code, **split_arguments
-			)
+			return self.send_refund(refund, split_refunds)
 		except Exception as error:
+			# The gateway took the refund, so a failure recording it must not mark it Failed.
+			if refund.flags.gateway_answered:
+				raise
 			# The gateway may have taken a split refund it did not answer for. It stays Pending, holding its
 			# share, and is sent again under the same name, which PayU dedupes as `var2`.
-			if not (split_refunds and (resend or isinstance(error, GatewayUnavailableError))):
+			if not (split_refunds and isinstance(error, GatewayUnavailableError)):
 				refund.mark_failed(str(error))
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit
 			raise
 
+	def send_refund(self, refund, split_refunds: list[SplitRefund] | None):
+		# Passed only with splits, so gateways without split support keep their signature.
+		split_arguments = {"reference": refund.name, "split_refunds": split_refunds} if split_refunds else {}
+		result = self.get_gateway_settings().refund_payment(
+			self.order_ref, flt(refund.amount), self.currency_code, **split_arguments
+		)
 		refund.apply_gateway_result(RefundResult.model_validate(result or {}))
 		return refund
 
@@ -644,7 +646,7 @@ class GatewayPaymentRequest(Document):
 				if not split_refunds:
 					continue
 				try:
-					self.send_refund(refund, split_refunds, resend=True)
+					self.send_refund(refund, split_refunds)
 				except GatewayUnavailableError:
 					# Not held: the next sync sends it again.
 					frappe.clear_last_message()

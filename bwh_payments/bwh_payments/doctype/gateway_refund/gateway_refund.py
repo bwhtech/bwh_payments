@@ -71,6 +71,7 @@ class GatewayRefund(Document):
 		self.reload()
 
 	def apply_gateway_result(self, result: RefundResult):
+		self.flags.gateway_answered = True
 		self.refund_id = result.refund_id or self.refund_id
 		self.status = normalise_refund_status(result.status)
 		self.save(ignore_permissions=True)

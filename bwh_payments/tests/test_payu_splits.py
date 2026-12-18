@@ -18,6 +18,7 @@ from bwh_payments.bwh_payments.doctype.gateway_payment_request.gateway_payment_r
 	GatewayPaymentRequest,
 	sync_splits,
 )
+from bwh_payments.bwh_payments.doctype.gateway_refund.gateway_refund import GatewayRefund
 from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_settings import (
 	PAYU_GATEWAY,
 	PAYU_KEY,
@@ -26,6 +27,7 @@ from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_s
 from bwh_payments.services import GatewayUnavailableError
 from bwh_payments.services.payu.live import LivePayUClient
 from bwh_payments.services.payu.stub import StubPayUClient, build_payment_event
+from bwh_payments.splits import SplitRefund
 
 CUSTOMER = {
 	"customer_email": "asha@example.com",
@@ -680,6 +682,42 @@ class TestSplitRefunds(PayUSplitTestCase):
 		self.assertEqual(commits, [])
 		resend_split_refunds.assert_not_called()
 		self.assertEqual(refund.reload().status, "Processed")
+
+	def test_sending_a_refund_leaves_a_refusal_to_its_caller(self):
+		payment_request = self.make_held_split()
+		refund = self.send_unanswered(payment_request, 100)
+		split_refunds = [SplitRefund(**row) for row in frappe.parse_json(refund.split_refunds)]
+		StubPayUClient.refuse_next_refund()
+		commits = []
+
+		with (
+			patch.object(frappe.db, "commit", side_effect=lambda: commits.append(True)),
+			self.assertRaises(frappe.ValidationError),
+		):
+			payment_request.send_refund(refund, split_refunds)
+
+		self.assertEqual((refund.reload().status, commits), ("Pending", []))
+
+	def test_a_refund_the_gateway_took_is_never_marked_failed(self):
+		payment_request = create_payment("Currency", "INR", 1000, "INR", PAYU_GATEWAY, **CUSTOMER)
+		pay(payment_request)
+		save = GatewayRefund.save
+		saves = []
+
+		def save_once_failing(refund, *args, **kwargs):
+			saves.append(refund.status)
+			if len(saves) == 1:
+				raise frappe.ValidationError("could not save")
+			return save(refund, *args, **kwargs)
+
+		with (
+			patch.object(GatewayRefund, "save", save_once_failing),
+			self.assertRaises(frappe.ValidationError),
+		):
+			payment_request.create_refund(40)
+
+		refund = frappe.get_last_doc("Gateway Refund", {"payment_request": payment_request.name})
+		self.assertEqual(refund.status, "Pending")
 
 	def test_a_resent_split_refund_payu_refuses_stays_pending_for_a_person(self):
 		payment_request = self.make_held_split()
