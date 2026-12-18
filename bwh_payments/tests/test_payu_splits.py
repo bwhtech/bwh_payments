@@ -593,15 +593,26 @@ class TestSplitRefunds(PayUSplitTestCase):
 			payment_request.create_refund(500)
 		refund = frappe.get_last_doc("Gateway Refund", {"payment_request": payment_request.name})
 		StubPayUClient.refuse_next_refund("Duplicate request")
+		events = []
 
-		payment_request.reload().update_pending_refunds()
-		payment_request.update_pending_refunds()
+		def commit():
+			events.append(("commit", frappe.db.get_value("Gateway Refund", refund.name, "error")))
+
+		with (
+			patch.object(frappe.db, "commit", side_effect=commit),
+			patch("frappe.sendmail", side_effect=lambda **kwargs: events.append(("sendmail", None))),
+		):
+			payment_request.reload().update_pending_refunds()
+			payment_request.update_pending_refunds()
 
 		refund.reload()
 		self.assertEqual((refund.status, refund.refund_id), ("Pending", None))
 		self.assertIn("Duplicate request", refund.error)
 		self.assertEqual(len(StubPayUClient.created_refunds), 1)
 		self.assertTrue(frappe.get_all("Error Log", {"reference_name": refund.name}))
+		alerted = events.index(("sendmail", None))
+		self.assertEqual([event for event in events if event[0] == "sendmail"], [("sendmail", None)])
+		self.assertTrue(any(event == "commit" and error for event, error in events[:alerted]))
 
 	def test_the_platform_part_stays_on_the_first_payee(self):
 		payment_request = make_two_split_request(0.50, 899)

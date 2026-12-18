@@ -635,11 +635,18 @@ class GatewayPaymentRequest(Document):
 		free its share for a second refund, so it stays Pending, is not sent again, and waits for a person."""
 		frappe.clear_last_message()
 		refund.db_set("error", str(error))
+		# Committed first, so neither the log nor the alert can roll back the hold and send it again.
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+		title = _("Split refund {0} was refused when sent again").format(refund.name)
 		frappe.log_error(
-			title=_("Split refund {0} was refused when sent again").format(refund.name),
-			message=str(error),
-			reference_doctype=refund.doctype,
-			reference_name=refund.name,
+			title=title, message=str(error), reference_doctype=refund.doctype, reference_name=refund.name
+		)
+		self.alert_system_managers(
+			title,
+			_(
+				"{0} refused split refund {1} of payment request {2} when it was sent again: {3}. It stays"
+				" Pending and is not sent again. Check the refund on the gateway's dashboard."
+			).format(self.gateway, refund.name, self.name, error),
 		)
 
 	def record_unknown_refunds(self, settings):
