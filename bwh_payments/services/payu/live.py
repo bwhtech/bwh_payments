@@ -137,7 +137,7 @@ class LivePayUClient(BasePayUClient):
 		"""
 		if scope:
 			kwargs["headers"] = {"Authorization": f"Bearer {self.get_hub_token(scope)}"}
-		response = None
+		response = failure = None
 		try:
 			response = get_request_session().request(
 				method, f"{base_url}{path}", timeout=PAYU_TIMEOUT, **kwargs
@@ -145,8 +145,10 @@ class LivePayUClient(BasePayUClient):
 			response.raise_for_status()
 			body = response.json() if response.content else {}
 		except Exception as exception:
-			status = response.status_code if response is not None else type(exception).__name__
-			log_request(None, endpoint=path, error=f"HTTP {status}")
+			failure = response.status_code if response is not None else type(exception).__name__
+		# Raised outside the except, so the error carries no exception that holds the request.
+		if failure is not None:
+			log_request(None, endpoint=path, error=f"HTTP {failure}")
 			frappe.throw(_("PayU rejected the request"))
 		log_request(None, endpoint=path, output={"status": response.status_code})
 		return body if isinstance(body, dict) else {}
@@ -161,12 +163,16 @@ class LivePayUClient(BasePayUClient):
 		data.update({f"var{index}": value for index, value in enumerate(variables, start=1)})
 		data.update(named_variables)
 
+		failure = None
 		try:
 			response = make_post_request(self.url, data=data, timeout=PAYU_TIMEOUT)
 		except Exception as exception:
-			log_request(command, error=str(exception))
+			failure = str(exception)
+		# Raised outside the except, so the error carries no exception that holds the request.
+		if failure is not None:
+			log_request(command, error=failure)
 			# Unanswered is not refused: a refund sent again under the same token is deduped by PayU.
-			raise GatewayUnavailableError(_("PayU did not answer")) from exception
+			raise GatewayUnavailableError(_("PayU did not answer"))
 
 		# PayU sends its JSON without a JSON content type, so it arrives as text.
 		if isinstance(response, str):
@@ -197,7 +203,9 @@ def read_hub_answer(read):
 	try:
 		return read()
 	except Exception:
-		raise frappe.ValidationError(_("PayU returned an unreadable response")) from None
+		pass
+	# Raised outside the except, so the error carries no exception that holds the answer.
+	raise frappe.ValidationError(_("PayU returned an unreadable response"))
 
 
 def get_details(response: dict, key: str) -> dict:

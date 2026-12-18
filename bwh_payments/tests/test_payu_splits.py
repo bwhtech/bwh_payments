@@ -3,7 +3,7 @@
 
 import hashlib
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
@@ -951,7 +951,35 @@ class TestLivePayUClient(IntegrationTestCase):
 				call(self.client())
 			self.assertNotIn("ABCTE1234F", str(raised.exception))
 			self.assertIsNone(raised.exception.__cause__)
-			self.assertTrue(raised.exception.__suppress_context__)
+			self.assertIsNone(raised.exception.__context__)
+
+	def test_a_failed_call_keeps_the_request_out_of_the_error(self):
+		# The request body carries the payee's PAN and bank details, the client secret and the merchant key.
+		leak = Exception("pancard_number=ABCTE1234F")
+		session = MagicMock()
+		session.request.side_effect = leak
+		cases = {
+			"hub": (
+				patch("bwh_payments.services.payu.live.get_request_session", return_value=session),
+				lambda client: client.send("POST", "https://hub", "/api", json={}),
+				frappe.ValidationError,
+			),
+			"postservice": (
+				patch("bwh_payments.services.payu.live.make_post_request", side_effect=leak),
+				lambda client: client.verify_payment("txn"),
+				GatewayUnavailableError,
+			),
+		}
+		for case, (failing, call, error) in cases.items():
+			with (
+				self.subTest(case),
+				failing,
+				patch("bwh_payments.services.payu.live.log_request"),
+				self.assertRaises(error) as raised,
+			):
+				call(self.client())
+			self.assertIsNone(raised.exception.__cause__)
+			self.assertIsNone(raised.exception.__context__)
 
 	def test_hub_tokens_are_cached_per_hub(self):
 		self.addCleanup(frappe.cache.delete_keys, "bwh_payments:payu_hub_token")
