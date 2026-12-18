@@ -31,6 +31,7 @@ from bwh_payments.currency import (
 	to_minor_units,
 	validate_transaction_currency,
 )
+from bwh_payments.services import GatewayRefusedError
 from bwh_payments.services.payu.base import BasePayUClient, PayURefund, payu_hash
 from bwh_payments.services.payu.live import LivePayUClient
 from bwh_payments.services.payu.stub import StubPayUClient
@@ -79,6 +80,8 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 	logo_dark = "/assets/bwh_payments/images/gateways/payu-dark.svg"
 	description = "Cards, UPI, netbanking and wallets. India, INR only."
 	docs_url = "https://docs.payu.in/"
+	# The Gateway Refund name goes as the refund token (var2), which PayU dedupes.
+	idempotent_refunds = True
 
 	# begin: auto-generated types
 	# This code is auto-generated. Do not modify anything in this block.
@@ -131,6 +134,7 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		reference: str | None = None,
 		customer: dict | None = None,
 		return_url: str | None = None,
+		description: str | None = None,
 	) -> CheckoutSession:
 		"""PayU checkout is a form the browser posts, so no PayU call is made until `start_checkout`."""
 		validate_transaction_currency(currency)
@@ -388,18 +392,19 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		amount: float,
 		currency: str | None = None,
 		*,
-		reference: str | None = None,
+		idempotency_key: str | None = None,
+		transaction_ref: str | None = None,
 		split_refunds: list[SplitRefund] | None = None,
 	) -> RefundResult:
-		mihpayid = self.get_transaction_ref(session_id)
+		mihpayid = transaction_ref or self.get_transaction_ref(session_id)
 		if not mihpayid:
-			frappe.throw(_("PayU has no captured payment to refund"))
+			raise GatewayRefusedError(_("PayU has no captured payment to refund"))
 
 		currency = currency or "INR"
-		# PayU dedupes refunds on the token, at most 23 characters.
+		# PayU dedupes refunds on the token (var2), at most 23 characters.
 		refund = self.get_client().refund(
 			mihpayid,
-			reference or frappe.generate_hash(length=20),
+			idempotency_key or frappe.generate_hash(length=20),
 			format_payu_amount(amount, currency),
 			split_refunds and build_split_refund(amount, currency, split_refunds),
 		)

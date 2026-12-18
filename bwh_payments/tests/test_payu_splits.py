@@ -24,10 +24,9 @@ from bwh_payments.bwh_payments.doctype.payu_gateway_settings.test_payu_gateway_s
 	PAYU_KEY,
 	PAYU_SALT,
 )
-from bwh_payments.services import GatewayUnavailableError
+from bwh_payments.services import GatewayRefusedError, GatewayUnavailableError
 from bwh_payments.services.payu.live import LivePayUClient
 from bwh_payments.services.payu.stub import StubPayUClient, build_payment_event
-from bwh_payments.splits import SplitRefund
 
 CUSTOMER = {
 	"customer_email": "asha@example.com",
@@ -505,14 +504,14 @@ class TestSplitRefunds(PayUSplitTestCase):
 			StubPayUClient.set_refund_status(refund.refund_id, "SUCCESS")
 		frappe.get_doc("Gateway Payment Request", refunds[0].payment_request).update_pending_refunds()
 
-	def test_a_plain_payu_refund_keeps_its_random_token_and_no_var8(self):
+	def test_a_plain_payu_refund_sends_its_name_as_the_token_and_no_var8(self):
 		payment_request = create_payment("Currency", "INR", 1000, "INR", PAYU_GATEWAY, **CUSTOMER)
 		pay(payment_request)
 
-		payment_request.create_refund(40)
+		refund = payment_request.create_refund(40)
 
 		self.assertNotIn("var8", StubPayUClient.created_refunds[0])
-		self.assertEqual(len(StubPayUClient.created_refunds[0]["var2"]), 20)
+		self.assertEqual(StubPayUClient.created_refunds[0]["var2"], refund.name)
 
 	def test_partial_then_full_refund_reverse_the_split_exactly(self):
 		payment_request = self.make_held_split()
@@ -638,21 +637,20 @@ class TestSplitRefunds(PayUSplitTestCase):
 			payment_request.create_refund(amount)
 		return frappe.get_last_doc("Gateway Refund", {"payment_request": payment_request.name})
 
-	def test_a_payu_outage_on_resend_still_polls_and_retries_on_the_next_sync(self):
+	def test_a_payu_outage_on_resend_keeps_the_refund_pending_for_the_next_sync(self):
 		payment_request = self.make_held_split()
-		answered = payment_request.create_refund(100)
 		unanswered = self.send_unanswered(payment_request, 200)
-		StubPayUClient.set_refund_status(answered.refund_id, "SUCCESS")
 
-		with patch.object(
-			StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")
+		with (
+			patch.object(
+				StubPayUClient, "refund", side_effect=GatewayUnavailableError("PayU did not answer")
+			),
+			self.assertRaises(GatewayUnavailableError),
 		):
 			payment_request.reload().update_pending_refunds()
 
-		self.assertEqual(answered.reload().status, "Processed")
 		unanswered.reload()
 		self.assertEqual((unanswered.status, unanswered.error), ("Pending", None))
-		self.assertTrue(frappe.get_all("Error Log", {"reference_name": unanswered.name}))
 
 		payment_request.reload().update_pending_refunds()
 		self.assertTrue(unanswered.reload().refund_id)
@@ -695,26 +693,25 @@ class TestSplitRefunds(PayUSplitTestCase):
 
 		with (
 			patch.object(frappe.db, "commit", side_effect=lambda: commits.append(True)),
-			patch.object(GatewayPaymentRequest, "resend_split_refunds") as resend_split_refunds,
+			patch(f"{GatewayPaymentRequest.__module__}.fresh_named_lock") as fresh_named_lock,
 		):
 			payment_request.reload().update_pending_refunds()
 
 		self.assertEqual(commits, [])
-		resend_split_refunds.assert_not_called()
+		fresh_named_lock.assert_not_called()
 		self.assertEqual(refund.reload().status, "Processed")
 
 	def test_sending_a_refund_leaves_a_refusal_to_its_caller(self):
 		payment_request = self.make_held_split()
 		refund = self.send_unanswered(payment_request, 100)
-		split_refunds = [SplitRefund(**row) for row in frappe.parse_json(refund.split_refunds)]
 		StubPayUClient.refuse_next_refund()
 		commits = []
 
 		with (
 			patch.object(frappe.db, "commit", side_effect=lambda: commits.append(True)),
-			self.assertRaises(frappe.ValidationError),
+			self.assertRaises(GatewayRefusedError),
 		):
-			payment_request.send_refund(refund, split_refunds)
+			payment_request.send_refund(payment_request.get_gateway_settings(), refund)
 
 		self.assertEqual((refund.reload().status, commits), ("Pending", []))
 
@@ -903,7 +900,6 @@ class TestSplitRefunds(PayUSplitTestCase):
 		refund = payment_request.reload().create_refund(100)
 
 		self.assertNotIn("var8", StubPayUClient.created_refunds[-1])
-		self.assertNotEqual(StubPayUClient.created_refunds[-1]["var2"], refund.name)
 		self.assertIsNone(refund.reload().split_refunds)
 
 	def test_a_refund_after_release_is_refused_without_a_gateway_call(self):

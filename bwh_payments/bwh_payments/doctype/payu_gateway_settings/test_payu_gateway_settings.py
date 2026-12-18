@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+from unittest.mock import patch
 from urllib.parse import parse_qsl, urlencode
 
 import frappe
@@ -469,7 +470,9 @@ class TestPayURefunds(PayUTestCase):
 			{"doctype": "Gateway Refund", "payment_request": payment_request.name, "amount": 25}
 		).insert(ignore_permissions=True)
 
-		payment_request.sync_refunds()
+		# Not resent, so it stays in flight.
+		with patch.object(payu_gateway_settings.PayUGatewaySettings, "idempotent_refunds", False):
+			payment_request.sync_refunds()
 
 		self.assertFalse(frappe.db.exists("Gateway Refund", {"refund_id": "rfnd_maybe_ours"}))
 

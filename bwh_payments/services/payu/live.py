@@ -5,7 +5,7 @@ from frappe import _
 from frappe.integrations.utils import create_request_log, make_post_request
 from frappe.utils import get_request_session
 
-from bwh_payments.services import GatewayUnavailableError
+from bwh_payments.services import GatewayRefusedError, GatewayUnavailableError
 from bwh_payments.services.payu.base import (
 	BasePayUClient,
 	PayUChildMerchant,
@@ -191,7 +191,7 @@ class LivePayUClient(BasePayUClient):
 			details = list((response.get("transaction_details") or {}).values())
 			reason = details[0] if details and isinstance(details[0], str) else response.get("msg")
 			log_request(command, error=reason)
-			frappe.throw(_("PayU rejected the request: {0}").format(reason))
+			raise GatewayRefusedError(_("PayU rejected the request: {0}").format(reason))
 
 		log_request(command, output={"status": response.get("status"), "msg": response.get("msg")})
 		return response

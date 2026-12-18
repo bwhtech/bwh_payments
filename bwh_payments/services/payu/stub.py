@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 import frappe
 from frappe import _
 
+from bwh_payments.services import GatewayRefusedError
 from bwh_payments.services.payu.base import (
 	BasePayUClient,
 	PayUChildMerchant,
@@ -162,9 +163,9 @@ class StubPayUClient(BasePayUClient):
 		self.created_refunds.append({"var1": mihpayid, "var2": token, "var3": amount, **var8})
 		if message := self.refund_error:
 			type(self).refund_error = None
-			frappe.throw(_("PayU rejected the request: {0}").format(message))
+			raise GatewayRefusedError(_("PayU rejected the request: {0}").format(message))
 		if not any(transaction.mihpayid == mihpayid for transaction in self.transactions.values()):
-			frappe.throw(_("PayU rejected the request: {0}").format("invalid mihpayid"))
+			raise GatewayRefusedError(_("PayU rejected the request: {0}").format("invalid mihpayid"))
 
 		refund = PayURefund(
 			request_id=new_request_id(), status="queued", amt=amount, mihpayid=mihpayid, action="refund"
