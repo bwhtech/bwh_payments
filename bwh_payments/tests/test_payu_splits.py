@@ -215,6 +215,30 @@ class TestSplitLifecycle(PayUSplitTestCase):
 
 				self.assertEqual(get_split(payment_request).status, expected)
 
+	def test_a_split_payu_reports_failed_alerts_once(self):
+		payment_request = make_split_request(hold_days=2)
+		pay(payment_request)
+		StubPayUClient.split_status = "failed"
+		split = payment_request.splits[0].name
+		events = []
+
+		with (
+			patch.object(
+				frappe.db,
+				"commit",
+				side_effect=lambda: events.append(
+					frappe.db.get_value("Gateway Payment Split", split, "status")
+				),
+			),
+			patch("frappe.sendmail", side_effect=lambda **kwargs: events.append("sendmail")),
+		):
+			update_splits(payment_request)
+			update_splits(payment_request)
+
+		self.assertEqual(events.count("sendmail"), 1)
+		self.assertEqual(events[events.index("sendmail") - 1], "Failed")
+		self.assertTrue(frappe.get_all("Error Log", {"reference_name": payment_request.name}))
+
 	def test_hold_days_zero_releases_at_once(self):
 		payment_request = make_split_request(hold_days=0)
 		mihpayid = pay(payment_request)

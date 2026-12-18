@@ -363,9 +363,27 @@ class GatewayPaymentRequest(Document):
 			frappe.log_error(title=error_title, reference_doctype=self.doctype, reference_name=self.name)
 			return
 		rows = {split.name: split for split in splits}
+		failed = []
 		for transfer in transfers:
 			if split := rows.get(transfer.split):
+				if transfer.status == "Failed" and split.status != "Failed":
+					failed.append(split.name)
 				split.db_set({"status": transfer.status, "gateway_status": transfer.gateway_status})
+		if failed:
+			self.report_failed_splits(failed)
+
+	def report_failed_splits(self, failed: list[str]):
+		# Committed first, so a log or mail that fails never rolls the failure back to be alerted again.
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+		title = _("{0} failed splits {1} of {2}").format(self.gateway, ", ".join(failed), self.name)
+		frappe.log_error(title=title, reference_doctype=self.doctype, reference_name=self.name)
+		self.alert_system_managers(
+			title,
+			_(
+				"{0} reports splits {1} of payment request {2} as failed, so the payees will not be paid"
+				" through it. Check the payment on the gateway's dashboard."
+			).format(self.gateway, ", ".join(failed), self.name),
+		)
 
 	def fail_unconfirmed_splits(self):
 		now = now_datetime()
