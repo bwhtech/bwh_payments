@@ -738,12 +738,14 @@ def sync_splits():
 		pluck="parent",
 		distinct=True,
 	)
-	# First, so a refund that settles now no longer holds back a release. Split refunds the gateway did not
-	# answer for are sent again under their own name.
+	# First, so a refund that settles now no longer holds back a release: a split refund, or any refund on a
+	# request with splits to release, such as one raised from the gateway's dashboard. Split refunds the
+	# gateway did not answer for are sent again under their own name.
 	run_on_requests(
 		frappe.get_all(
 			"Gateway Refund",
-			filters={"status": "Pending", "split_refunds": ["is", "set"]},
+			filters={"status": "Pending"},
+			or_filters={"split_refunds": ["is", "set"], "payment_request": ["in", requests]},
 			pluck="payment_request",
 			distinct=True,
 		),

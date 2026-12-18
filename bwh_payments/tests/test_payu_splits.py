@@ -715,6 +715,19 @@ class TestSplitRefunds(PayUSplitTestCase):
 		self.assertEqual((split.status, split.gateway_status), ("Held", "refund_exceeds_platform"))
 		self.assertEqual(StubPayUClient.released, [])
 
+	def test_sync_settles_an_external_refund_before_releasing(self):
+		payment_request = self.make_held_split()
+		payment_request.record_external_refund("8800000001", 50)
+		StubPayUClient.add_refund("8800000001", "SUCCESS", payment_request.gateway_transaction_ref, "50.00")
+
+		with self.freeze_time(add_to_date(now_datetime(), days=3)):
+			sync_splits()
+
+		self.assertEqual(
+			frappe.db.get_value("Gateway Refund", {"refund_id": "8800000001"}, "status"), "Processed"
+		)
+		self.assertEqual(get_split(payment_request).status, "Settled")
+
 	def test_a_refund_with_every_split_failed_is_a_plain_refund(self):
 		payment_request = self.make_held_split()
 		payment_request.splits[0].db_set({"status": "Failed", "gateway_status": "not_confirmed"})
