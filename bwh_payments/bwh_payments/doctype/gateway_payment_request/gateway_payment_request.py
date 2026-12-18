@@ -2,7 +2,6 @@
 # For license information, please see license.txt
 
 from collections import defaultdict
-from contextlib import nullcontext
 from dataclasses import asdict
 
 import frappe
@@ -12,7 +11,7 @@ from frappe.utils.data import add_to_date, cstr, flt, get_datetime, now_datetime
 
 from bwh_payments.base_class import CheckoutSession, RefundResult, SplitTransfer
 from bwh_payments.bwh_payments.checkout import get_return_url
-from bwh_payments.bwh_payments.utils import fresh_named_lock, is_local_path
+from bwh_payments.bwh_payments.utils import fresh_named_lock, is_local_path, named_lock
 from bwh_payments.currency import get_minor_unit_exponent, to_minor_units
 from bwh_payments.services import GatewayUnavailableError
 from bwh_payments.splits import SplitRefund, allocate_refund
@@ -376,9 +375,13 @@ class GatewayPaymentRequest(Document):
 		return flt(flt(self.amount, precision) - flt(self.refund_amount, precision), precision)
 
 	def get_pending_refund_amount(self) -> float:
-		pending = frappe.get_all(
-			"Gateway Refund", filters={"payment_request": self.name, "status": "Pending"}, pluck="amount"
-		)
+		# Only a split payment reads under its named lock, so only it takes the row locks.
+		pending = frappe.qb.get_query(
+			"Gateway Refund",
+			fields=["amount"],
+			filters={"payment_request": self.name, "status": "Pending"},
+			for_update=bool(self.splits),
+		).run(pluck=True)
 		return sum(flt(amount) for amount in pending)
 
 	def get_remaining_refundable_amount(self) -> float:
@@ -391,14 +394,33 @@ class GatewayPaymentRequest(Document):
 		return "Partially Refunded"
 
 	def lock_row(self):
-		"""Row lock plus reload, so concurrent refunds cannot both pass the over-refund guard."""
-		frappe.db.get_value(
+		"""Row lock plus reload, so concurrent refunds cannot both pass the over-refund guard.
+
+		The reload reads the transaction's snapshot, which may predate the lock, so the locked values,
+		read current, win.
+		"""
+		current = frappe.db.get_value(
 			"Gateway Payment Request",
 			self.name,
 			["amount", "refund_amount", "status"],
 			for_update=True,
+			as_dict=True,
 		)
 		self.reload()
+		self.update(current)
+
+	def lock_split_rows(self):
+		"""Lock the split rows and read their current status, past the transaction's snapshot."""
+		statuses = dict(
+			frappe.qb.get_query(
+				"Gateway Payment Split",
+				fields=["name", "status"],
+				filters={"parent": self.name, "parenttype": self.doctype},
+				for_update=True,
+			).run()
+		)
+		for split in self.splits:
+			split.status = statuses[split.name]
 
 	def refund(self, amount: float | None = None, payment_entry: str | None = None) -> dict:
 		self.create_refund(amount, payment_entry=payment_entry)
@@ -409,9 +431,16 @@ class GatewayPaymentRequest(Document):
 		self, amount: float | None = None, reference: str | None = None, payment_entry: str | None = None
 	):
 		"""Refund `amount` (the whole remaining balance when None) and return the Gateway Refund."""
-		# The same lock as the release, so a split cannot be paid out while a refund takes from it.
-		with fresh_named_lock(get_split_lock_name(self.name)) if self.splits else nullcontext():
+		if not self.splits:
 			return self.refund_through_gateway(amount, reference, payment_entry)
+
+		# The same lock as the release, so a split cannot be paid out while a refund takes from it. It runs
+		# inside the caller's transaction, e.g. a Payment Entry submit, so nothing is committed before the
+		# refund is validated; the reads under the lock are locking reads instead.
+		with named_lock(get_split_lock_name(self.name)):
+			refund = self.refund_through_gateway(amount, reference, payment_entry)
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit
+			return refund
 
 	def refund_through_gateway(self, amount: float | None, reference: str | None, payment_entry: str | None):
 		self.lock_row()
@@ -478,6 +507,7 @@ class GatewayPaymentRequest(Document):
 		return refund
 
 	def allocate_split_refund(self, amount: float) -> list[SplitRefund]:
+		self.lock_split_rows()
 		if any(split.status == "Settled" for split in self.splits):
 			raise SplitAlreadySettledError(
 				_("This payment was already paid out, so it cannot be refunded through {0}").format(
@@ -514,15 +544,16 @@ class GatewayPaymentRequest(Document):
 	def get_split_taken(self) -> dict[str, int]:
 		"""Each split's share of every Processed and Pending refund, in minor units. Failed ones dropped out."""
 		taken = defaultdict(int)
-		for split_refunds in frappe.get_all(
+		for split_refunds in frappe.qb.get_query(
 			"Gateway Refund",
+			fields=["split_refunds"],
 			filters={
 				"payment_request": self.name,
 				"status": ["!=", "Failed"],
 				"split_refunds": ["is", "set"],
 			},
-			pluck="split_refunds",
-		):
+			for_update=True,
+		).run(pluck=True):
 			for row in frappe.parse_json(split_refunds):
 				taken[row["split"]] += row["amount_minor"]
 		return taken

@@ -515,23 +515,36 @@ class TestSplitRefunds(PayUSplitTestCase):
 		self.assertEqual(refund.status, "Pending")
 		self.assertTrue(refund.refund_id)
 
-	def test_a_split_refund_reads_after_a_commit_under_the_lock(self):
+	def test_a_split_refund_commits_none_of_the_callers_work_before_it_validates(self):
 		payment_request = self.make_held_split()
-		lock = f"bwh_split_{payment_request.name}"
 		commits = []
 
-		def commit():
-			commits.append(
-				(
-					not frappe.db.sql("SELECT IS_FREE_LOCK(%s)", (lock,))[0][0],
-					frappe.db.count("Gateway Refund", {"payment_request": payment_request.name}),
-				)
-			)
+		with (
+			patch.object(frappe.db, "commit", side_effect=lambda: commits.append(True)),
+			self.assertRaises(frappe.ValidationError),
+		):
+			payment_request.create_refund(5000)
 
-		with patch.object(frappe.db, "commit", side_effect=commit):
+		self.assertEqual(commits, [])
+
+	def test_a_split_refund_reads_the_committed_rows_under_the_lock(self):
+		# The caller's transaction may hold a snapshot older than the lock, so only a locking read is current.
+		payment_request = self.make_held_split()
+		queries = []
+		sql = frappe.db.sql
+
+		def record(query, *args, **kwargs):
+			queries.append(str(query))
+			return sql(query, *args, **kwargs)
+
+		with patch.object(frappe.db, "sql", side_effect=record):
 			payment_request.create_refund(100)
 
-		self.assertEqual(commits[0], (True, 0))
+		for table in ("Gateway Payment Request", "Gateway Payment Split", "Gateway Refund"):
+			with self.subTest(table):
+				self.assertTrue(
+					any(f"`tab{table}`" in query and "FOR UPDATE" in query.upper() for query in queries)
+				)
 
 	def test_a_resent_split_refund_holds_the_split_lock(self):
 		payment_request = self.make_held_split()
