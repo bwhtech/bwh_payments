@@ -173,6 +173,8 @@ class TestPayUOnboarding(PayUSplitTestCase):
 		sync_linked_accounts()
 		account.reload()
 		self.assertEqual((account.status, account.account_id), ("Active", "pg_key_1"))
+		# PayU's listing names no status of its own.
+		self.assertIsNone(account.gateway_status)
 
 	def test_a_hand_linked_account_keeps_its_status(self):
 		pending = make_linked_account("Pending")

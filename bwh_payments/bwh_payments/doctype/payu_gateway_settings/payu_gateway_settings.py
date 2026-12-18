@@ -292,9 +292,6 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 			status = "Pending"
 		return LinkedAccountState(
 			status=status,
-			gateway_status="onboarding_completed"
-			if sub_account.onboarding_completed
-			else "onboarding_pending",
 			account_id=sub_account.pg_key,
 			requirements=sub_account.rejection_reasons,
 		)
