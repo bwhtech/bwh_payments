@@ -126,6 +126,26 @@ class TestSplitTestHelpers(IntegrationTestCase):
 		self.assertEqual(gateway_refund.status, "Processed")
 		self.assertEqual(frappe.parse_json(gateway_refund.split_refunds)[0]["amount_minor"], 45000)
 
+	def test_a_split_refund_settles_when_synced_after_the_gateway_reports_it(self):
+		payment_request = self.make_split_payment()
+		testing.pay(payment_request.name)
+		gateway_refund = refund(payment_request.name, 500)
+
+		testing.set_refund_status(gateway_refund.name, "Processed")
+		sync_refunds(payment_request.name)
+
+		gateway_refund.reload()
+		self.assertEqual(gateway_refund.status, "Processed")
+
+	def test_a_refund_raised_outside_the_app_is_recorded_on_the_split_gateway(self):
+		payment_request = self.make_split_payment()
+		testing.pay(payment_request.name)
+
+		testing.send_external_refund_webhook(payment_request.name, 25, "Processed")
+
+		payment_request.reload()
+		self.assertEqual(flt(payment_request.refund_amount), 25)
+
 	def test_a_refused_split_refund_raises(self):
 		payment_request = self.make_split_payment()
 		testing.pay(payment_request.name)

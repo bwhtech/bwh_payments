@@ -12,6 +12,7 @@ from functools import cache
 
 import frappe
 from frappe.query_builder import Field
+from frappe.utils.data import flt
 from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
@@ -204,9 +205,13 @@ def set_next_refund_status(status: str):
 
 def set_refund_status(refund: str, status: str):
 	"""The gateway now reports this refund as "Processed" or "Failed", for `api.sync_refunds` to read."""
-	StubRazorpayClient.set_refund_status(
-		frappe.db.get_value("Gateway Refund", refund, "refund_id"), REFUND_STATUSES[status]
+	refund_id, payment_request = frappe.db.get_value(
+		"Gateway Refund", refund, ["refund_id", "payment_request"]
 	)
+	if is_split_gateway(frappe.db.get_value("Gateway Payment Request", payment_request, "gateway")):
+		StubPayUClient.set_refund_status(refund_id, PAYU_REFUND_STATUSES[status])
+	else:
+		StubRazorpayClient.set_refund_status(refund_id, REFUND_STATUSES[status])
 
 
 def send_refund_webhook(refund: str, status: str):
@@ -227,10 +232,16 @@ def send_refund_webhook(refund: str, status: str):
 
 def send_external_refund_webhook(payment_request: str, amount: float, status: str = "Processed") -> str:
 	"""The gateway reports a refund raised outside this app, e.g. from its dashboard. Returns its id."""
+	doc = frappe.get_doc("Gateway Payment Request", payment_request)
+	if is_split_gateway(doc.gateway):
+		refund_id = payu_stub.new_request_id()
+		StubPayUClient.add_refund(
+			refund_id, PAYU_REFUND_STATUSES[status], doc.gateway_transaction_ref, f"{flt(amount):.2f}"
+		)
+		post_webhook(doc.gateway, payu_stub.build_refund_event(refund_id), {})
+		return refund_id
 	refund_id = f"rfnd_{frappe.generate_hash(length=12)}"
-	post_refund_event(
-		frappe.get_doc("Gateway Payment Request", payment_request), refund_id, REFUND_STATUSES[status], amount
-	)
+	post_refund_event(doc, refund_id, REFUND_STATUSES[status], amount)
 	return refund_id
 
 
