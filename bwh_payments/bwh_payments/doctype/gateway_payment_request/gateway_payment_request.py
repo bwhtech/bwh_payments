@@ -767,17 +767,27 @@ def get_split_lock_name(payment_request: str) -> str:
 
 def sync_splits():
 	"""Hourly: confirm Pending splits and release the Held ones that are due."""
-	requests = frappe.get_all(
-		"Gateway Payment Split",
+	split = frappe.qb.DocType("Gateway Payment Split")
+	request = frappe.qb.DocType("Gateway Payment Request")
+	requests = (
+		frappe.qb.from_(split)
+		.join(request)
+		.on(split.parent == request.name)
+		.select(split.parent)
+		.distinct()
 		# A checkout that was never paid keeps Pending splits with no hold_until for good.
-		filters={"hold_until": ["is", "set"], "status": ["in", ("Pending", "Held", "Failed")]},
-		or_filters={
-			"status": "Pending",
-			"hold_until": ["<=", now_datetime()],
-			"gateway_status": UNCONFIRMED_SPLIT_STATUS,
-		},
-		pluck="parent",
-		distinct=True,
+		.where(split.hold_until.isnotnull())
+		.where(
+			(split.status == "Pending")
+			# A split the gateway failed for good, or one on a payment refunded in full, has nothing left.
+			| ((split.status == "Failed") & (split.gateway_status == UNCONFIRMED_SPLIT_STATUS))
+			| (
+				(split.status == "Held")
+				& (split.hold_until <= now_datetime())
+				& (request.status != "Refunded")
+			)
+		)
+		.run(pluck=True)
 	)
 	# First, so a refund that settles now no longer holds back a release: a split refund, or any refund on a
 	# request with splits to release, such as one raised from the gateway's dashboard. Split refunds the

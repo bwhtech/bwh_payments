@@ -398,6 +398,26 @@ class TestSplitLifecycle(PayUSplitTestCase):
 
 		update_splits.assert_not_called()
 
+	def test_sync_skips_failed_and_fully_refunded_splits(self):
+		account = make_linked_account().name
+		failed, refunded = (
+			make_split_request(splits=[{"linked_account": account, "amount": 900, "hold_days": 2}])
+			for _ in range(2)
+		)
+		for payment_request in (failed, refunded):
+			pay(payment_request)
+			update_splits(payment_request)
+		failed.reload().splits[0].db_set({"status": "Failed", "gateway_status": "failed"})
+		refunded.db_set("status", "Refunded")
+
+		with (
+			patch.object(GatewayPaymentRequest, "update_splits") as update,
+			self.freeze_time(add_to_date(now_datetime(), days=3)),
+		):
+			sync_splits()
+
+		update.assert_not_called()
+
 	def test_a_split_unconfirmed_after_24h_fails_and_alerts_once(self):
 		payment_request = make_split_request(hold_days=2)
 		StubPayUClient.splits.pop(pay(payment_request))
