@@ -283,19 +283,22 @@ class GatewayPaymentRequest(Document):
 			return
 		now = now_datetime()
 		for split in self.splits:
-			if taken[split.name] >= to_minor_units(split.amount, self.currency_code):
+			if (
+				split.status != "Held"
+				or get_datetime(split.hold_until) > now
+				or taken[split.name] >= to_minor_units(split.amount, self.currency_code)
+			):
 				continue
-			if split.status == "Held" and get_datetime(split.hold_until) <= now:
-				if not self.is_payee_active(split):
-					continue
-				# The next sync retries a failed release; the other splits must not wait for it.
-				self.apply_split_transfers(
-					_("Could not release split {0}").format(split.name),
-					lambda split=split: [settings.release_split(self, split)],
-					[split],
-				)
-				# PayU has no un-release, so a later failure must not roll back the Settled status.
-				frappe.db.commit()  # nosemgrep: frappe-manual-commit
+			if not self.is_payee_active(split):
+				continue
+			# The next sync retries a failed release; the other splits must not wait for it.
+			self.apply_split_transfers(
+				_("Could not release split {0}").format(split.name),
+				lambda split=split: [settings.release_split(self, split)],
+				[split],
+			)
+			# PayU has no un-release, so a later failure must not roll back the Settled status.
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 	def is_payee_active(self, split) -> bool:
 		"""A split goes only to an Active payee. The first time one is not, the System Managers hear of it."""
