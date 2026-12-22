@@ -159,6 +159,16 @@ class TestPayUOnboarding(PayUSplitTestCase):
 		self.assertEqual(StubPayUClient.created_children, [])
 		self.assertIsNone(get_linked_account(PAYU_GATEWAY, "Currency", "INR"))
 
+	def test_requirements_are_saved_as_text(self):
+		# Frappe version-16 refuses a list in a JSON field, so no payee could be synced there.
+		account = submit()
+		mid = frappe.parse_json(account.gateway_reference)["mid"]
+		StubPayUClient.set_sub_account(mid, False, None, [{"reason": "PAN name mismatch"}])
+
+		account.update_from_gateway()
+
+		self.assertIsInstance(account.requirements, str)
+
 	def test_sync_moves_pending_to_needs_clarification_to_active(self):
 		account = submit()
 		mid = frappe.parse_json(account.gateway_reference)["mid"]
