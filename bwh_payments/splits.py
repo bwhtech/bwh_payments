@@ -10,6 +10,13 @@ class SplitRefund:
 	split: str
 	account_id: str
 	amount_minor: int
+	# Everything live refunds take from the split, this one included. Set on each send and never stored: a
+	# gateway without idempotent reversals reverses up to this total, so a resend takes nothing twice.
+	taken_minor: int = 0
+
+	def as_row(self) -> dict:
+		"""What Gateway Refund stores."""
+		return {"split": self.split, "account_id": self.account_id, "amount_minor": self.amount_minor}
 
 
 def allocate_refund(paid: int, refunded_before: int, refund: int, shares: list[tuple[int, int]]) -> list[int]:

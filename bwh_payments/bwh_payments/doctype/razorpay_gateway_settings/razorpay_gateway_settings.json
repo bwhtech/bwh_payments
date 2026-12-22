@@ -17,6 +17,11 @@
   "key_secret",
   "section_break_webhook",
   "webhook_secret",
+  "section_break_splits",
+  "enable_splits",
+  "column_break_splits",
+  "route_business_category",
+  "route_business_subcategory",
   "section_break_urls",
   "success_url",
   "column_break_urls",
@@ -99,6 +104,38 @@
    "label": "Webhook Secret"
   },
   {
+   "fieldname": "section_break_splits",
+   "fieldtype": "Section Break",
+   "label": "Split Settlements"
+  },
+  {
+   "default": "0",
+   "description": "Pays a share of each payment to a linked account through Razorpay Route. Needs Route turned on for your Razorpay account. What you keep of a payment must cover Razorpay's payment and transfer fees, or the transfer fails.",
+   "fieldname": "enable_splits",
+   "fieldtype": "Check",
+   "label": "Enable Splits (Route)"
+  },
+  {
+   "fieldname": "column_break_splits",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "eval:doc.enable_splits",
+   "description": "What the linked accounts sell, as Razorpay names it. For example <b>media_and_entertainment</b>.",
+   "fieldname": "route_business_category",
+   "fieldtype": "Data",
+   "label": "Business Category",
+   "mandatory_depends_on": "eval:doc.enable_splits"
+  },
+  {
+   "depends_on": "eval:doc.enable_splits",
+   "description": "For example <b>ticketing</b>.",
+   "fieldname": "route_business_subcategory",
+   "fieldtype": "Data",
+   "label": "Business Subcategory",
+   "mandatory_depends_on": "eval:doc.enable_splits"
+  },
+  {
    "fieldname": "section_break_urls",
    "fieldtype": "Section Break",
    "label": "Redirect URLs"
@@ -136,7 +173,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-08-20 09:09:56.149405",
+ "modified": "2026-12-22 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "BWH Payments",
  "name": "Razorpay Gateway Settings",

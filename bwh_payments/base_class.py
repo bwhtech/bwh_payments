@@ -89,6 +89,8 @@ class SplitTransfer(GatewayResult):
 	split: str
 	status: Literal["Pending", "Held", "Settled", "Failed"]
 	gateway_status: str | None = None
+	# The gateway's own id for the transfer, when it assigns one.
+	transfer_id: str | None = None
 
 
 class BusinessType(StrEnum):
@@ -156,6 +158,8 @@ class PaymentGatewayBase(ABC):
 	# (the settled payment's id, when known). Only `GatewayRefusedError` fails such a refund:
 	# any other error may come after the gateway made it, so the refund stays Pending and is sent again.
 	idempotent_refunds: bool = False
+	# The smallest split the gateway accepts, in major units.
+	minimum_split_amount: float = 0
 
 	@abstractmethod
 	def create_session(
@@ -169,7 +173,9 @@ class PaymentGatewayBase(ABC):
 	) -> CheckoutSession:
 		"""With `return_url`, every way back from the checkout (paid, failed, cancelled) goes there.
 
-		Every gateway accepts `description`, and shows it at the checkout if it can.
+		Every gateway accepts `description`, and shows it at the checkout if it can. The request's Gateway
+		Payment Split rows come as a `splits` keyword, passed only for a request with splits, so only a
+		gateway with split support must accept it.
 		"""
 
 	@abstractmethod
@@ -201,7 +207,7 @@ class PaymentGatewayBase(ABC):
 		customer: dict | None = None,
 		description: str | None = None,
 	) -> EmbeddedCheckout:
-		"""Only called when `supports_embedded_checkout` is set."""
+		"""Only called when `supports_embedded_checkout` is set. Gets `splits` as `create_session` does."""
 		raise NotImplementedError
 
 	def verify_embedded_payment(self, session_id: str, payload: dict) -> str:

@@ -1,5 +1,7 @@
 from abc import ABC, abstractmethod
 
+from pydantic import Field
+
 from bwh_payments.services import GatewayModel
 
 
@@ -33,6 +35,7 @@ class RazorpayPaymentDetails(GatewayModel):
 	id: str
 	method: str | None = None
 	card: RazorpayCard | None = None
+	order_id: str | None = None
 
 
 class RazorpayRefund(GatewayModel):
@@ -42,8 +45,33 @@ class RazorpayRefund(GatewayModel):
 	amount: int | None = None
 
 
+class RazorpayTransfer(GatewayModel):
+	"""A Route transfer: the share of an order that goes to a linked account."""
+
+	id: str
+	status: str | None = None
+	# The linked account.
+	recipient: str
+	on_hold: bool | None = None
+	settlement_status: str | None = None
+	# Minor units.
+	amount_reversed: int = 0
+
+
+class RazorpayEntity(GatewayModel):
+	id: str
+
+
+class RazorpayProduct(GatewayModel):
+	"""A linked account's Route product, which carries its KYC state."""
+
+	id: str
+	activation_status: str | None = None
+	requirements: list[dict] | None = Field(default_factory=list)
+
+
 class BaseRazorpayClient(ABC):
-	"""Razorpay's Payment Links, Orders and Refunds APIs.
+	"""Razorpay's Payment Links, Orders, Refunds and Route APIs.
 
 	A rejected call raises `GatewayRefusedError`, and one Razorpay did not answer `GatewayUnavailableError`.
 	"""
@@ -77,3 +105,39 @@ class BaseRazorpayClient(ABC):
 
 	@abstractmethod
 	def get_refund(self, refund_id: str) -> RazorpayRefund: ...
+
+	@abstractmethod
+	def get_order_transfers(self, order_id: str) -> list[RazorpayTransfer]: ...
+
+	@abstractmethod
+	def release_transfer(self, transfer_id: str) -> RazorpayTransfer:
+		"""End the hold, so Razorpay settles the transfer to the linked account."""
+
+	@abstractmethod
+	def reverse_transfer(self, transfer_id: str, amount: int) -> None:
+		"""Take `amount` minor units back from the linked account. Sent twice, it reverses twice."""
+
+	# Onboarding payloads carry the payee's PAN and bank details, so no log or error may repeat them.
+
+	@abstractmethod
+	def create_account(self, payload: dict) -> RazorpayEntity: ...
+
+	@abstractmethod
+	def update_account(self, account_id: str, payload: dict) -> None: ...
+
+	@abstractmethod
+	def create_stakeholder(self, account_id: str, payload: dict) -> RazorpayEntity: ...
+
+	@abstractmethod
+	def update_stakeholder(self, account_id: str, stakeholder_id: str, payload: dict) -> None: ...
+
+	@abstractmethod
+	def request_route_product(self, account_id: str) -> RazorpayProduct:
+		"""Accept Route's terms for the linked account. Only a payee who accepted them may be sent."""
+
+	@abstractmethod
+	def update_route_product(self, account_id: str, product_id: str, settlements: dict) -> None:
+		"""Give the linked account its bank account."""
+
+	@abstractmethod
+	def get_route_product(self, account_id: str, product_id: str) -> RazorpayProduct: ...

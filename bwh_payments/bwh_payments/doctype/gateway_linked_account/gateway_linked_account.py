@@ -56,6 +56,11 @@ class GatewayLinkedAccount(Document):
 				)
 			)
 
+	def save_gateway_reference(self, reference: dict):
+		"""Committed at once: an id the gateway assigned must survive a later onboarding step that fails."""
+		self.db_set("gateway_reference", json.dumps(reference))
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+
 	def update_from_gateway(self):
 		state = get_gateway_settings(self.gateway).get_linked_account_state(self)
 		if state is None:

@@ -4,7 +4,6 @@
 import json
 from collections import defaultdict
 from contextlib import nullcontext
-from dataclasses import asdict
 
 import frappe
 from frappe import _
@@ -120,7 +119,8 @@ class GatewayPaymentRequest(Document):
 		if not self.splits or not self.is_new():
 			return
 
-		if self.currency_code.upper() not in self.get_gateway_settings().split_currencies():
+		settings = self.get_gateway_settings()
+		if self.currency_code.upper() not in settings.split_currencies():
 			frappe.throw(
 				_("{0} cannot split payments in {1}").format(frappe.bold(self.gateway), self.currency_code)
 			)
@@ -128,8 +128,15 @@ class GatewayPaymentRequest(Document):
 		if len(set(accounts)) != len(accounts):
 			frappe.throw(_("Each linked account can take only one split of a payment"))
 		for split in self.splits:
-			if to_minor_units(split.amount, self.currency_code) <= 0:
+			amount = to_minor_units(split.amount, self.currency_code)
+			if amount <= 0:
 				frappe.throw(_("Split amount must be greater than zero"))
+			if amount < to_minor_units(settings.minimum_split_amount, self.currency_code):
+				frappe.throw(
+					_("{0} takes no split under {1}").format(
+						frappe.bold(self.gateway), settings.minimum_split_amount
+					)
+				)
 			account = frappe.db.get_value(
 				"Gateway Linked Account", split.linked_account, ["gateway", "status"]
 			)
@@ -210,6 +217,7 @@ class GatewayPaymentRequest(Document):
 				reference=self.name,
 				customer=self.get_customer_details(),
 				description=self.description,
+				**self.get_split_arguments(),
 			)
 		)
 		self.order_ref = session.session_id
@@ -238,7 +246,10 @@ class GatewayPaymentRequest(Document):
 		arguments = {"return_url": get_return_url(self.name)} if self.redirect_to else {}
 		if self.description:
 			arguments["description"] = self.description
-		return arguments
+		return {**arguments, **self.get_split_arguments()}
+
+	def get_split_arguments(self) -> dict:
+		return {"splits": self.splits} if self.splits else {}
 
 	def fetch_transaction_ref(self) -> str | None:
 		return self.fetch_from_gateway(
@@ -442,7 +453,13 @@ class GatewayPaymentRequest(Document):
 			if split := rows.get(transfer.split):
 				if transfer.status == "Failed" and split.status != "Failed":
 					failed.append(split.name)
-				split.db_set({"status": transfer.status, "gateway_status": transfer.gateway_status})
+				split.db_set(
+					{
+						"status": transfer.status,
+						"gateway_status": transfer.gateway_status,
+						"transfer_id": transfer.transfer_id or split.transfer_id,
+					}
+				)
 		if failed:
 			self.report_failed_splits(failed)
 
@@ -584,7 +601,7 @@ class GatewayPaymentRequest(Document):
 				"reference": reference,
 				"payment_entry": payment_entry,
 				# None marks a plain refund, even on a split payment. Dumped, as version-16 refuses a list.
-				"split_refunds": json.dumps([asdict(split_refund) for split_refund in split_refunds])
+				"split_refunds": json.dumps([split_refund.as_row() for split_refund in split_refunds])
 				if split_refunds
 				else None,
 			}
@@ -601,8 +618,15 @@ class GatewayPaymentRequest(Document):
 	def dispatch_refund(self, settings, refund, resend: bool = False) -> Exception | None:
 		"""Send the refund and apply the answer. A refusal fails the refund and is returned, any other error
 		is raised and keeps it Pending."""
+		taken = None
+		if refund.split_refunds:
+			# Locked, as a webhook job's snapshot can predate the split lock. The commit frees the rows
+			# before the slow gateway call.
+			self.lock_row()
+			taken = self.get_split_taken()
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit
 		try:
-			result = self.send_refund(settings, refund)
+			result = self.send_refund(settings, refund, taken)
 		except Exception as error:
 			if not is_refusal(settings, error):
 				raise
@@ -615,13 +639,16 @@ class GatewayPaymentRequest(Document):
 		refund.apply_gateway_result(result)
 		return None
 
-	def send_refund(self, settings, refund) -> RefundResult:
+	def send_refund(self, settings, refund, taken: dict[str, int] | None = None) -> RefundResult:
 		keywords = {}
 		if settings.idempotent_refunds:
 			keywords = {"idempotency_key": refund.name, "transaction_ref": self.gateway_transaction_ref}
 		# Passed only with splits, so gateways without split support keep their signature.
 		if split_refunds := frappe.parse_json(refund.split_refunds or "[]"):
-			keywords["split_refunds"] = [SplitRefund(**row) for row in split_refunds]
+			taken = taken or self.get_split_taken()
+			keywords["split_refunds"] = [
+				SplitRefund(**row, taken_minor=taken[row["split"]]) for row in split_refunds
+			]
 		result = settings.refund_payment(self.order_ref, flt(refund.amount), self.currency_code, **keywords)
 		return RefundResult.model_validate(result or {})
 
@@ -727,8 +754,9 @@ class GatewayPaymentRequest(Document):
 					frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 	def hold_refused_resend(self, refund, error: Exception):
-		"""PayU may have taken the first send and now refuses the same `var2` again. Failing the refund would
-		free its share for a second refund, so it stays Pending, is not sent again, and waits for a person."""
+		"""The gateway may have taken the first send and refuse only the repeat, as PayU does with the same
+		`var2`. Failing the refund would free its share for a second refund, so it stays Pending, is not sent
+		again, and waits for a person."""
 		frappe.clear_last_message()
 		refund.db_set("error", str(error))
 		# Committed first, so neither the log nor the alert can roll back the hold and send it again.

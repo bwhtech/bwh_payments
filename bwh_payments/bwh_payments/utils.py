@@ -55,9 +55,13 @@ def get_gateway_settings(gateway: str):
 	)
 
 
-def supports_splits(gateway: str, currency: str) -> bool:
-	return gateway in get_available_payment_modes() and (
-		currency.strip().upper() in get_gateway_settings(gateway).split_currencies()
+def supports_splits(gateway: str, currency: str, amount: float | None = None) -> bool:
+	"""With `amount`, also whether the gateway accepts a split that small."""
+	if gateway not in get_available_payment_modes():
+		return False
+	settings = get_gateway_settings(gateway)
+	return currency.strip().upper() in settings.split_currencies() and (
+		amount is None or amount >= settings.minimum_split_amount
 	)
 
 

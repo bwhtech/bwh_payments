@@ -53,7 +53,9 @@ Only such a gateway gets them, so other gateways keep their old signature. Such 
 Split payments are optional too: `split_currencies` (empty = no splits), `get_split_transfers`,
 `release_split` (None = the gateway releases on its own), `submit_linked_account` and
 `get_linked_account_state` (None = cannot say, the status stays). `refund_payment` also gets keyword-only
-`split_refunds` (`splits.SplitRefund`), passed only for a split refund.
+`split_refunds` (`splits.SplitRefund`), passed only for a split refund. `create_session` and
+`create_embedded_session` get `splits` (the split rows) the same way, and `minimum_split_amount` is the
+smallest split the gateway accepts.
 Results are pydantic models: `CheckoutSession`, `RefundResult`, and `WebhookEvent | None` (a payment event
 carries `session_id` and, when only the webhook names the settled payment, `transaction_ref`; a refund
 event `refund_id`, `refund_amount` and `transaction_ref`; a payment event with `sync_status` makes the
@@ -111,7 +113,8 @@ as it stands.
 - `record_external_payment` / `record_external_refund`: import history settled elsewhere, idempotent,
   no callbacks.
 - `to_minor_units`, `from_minor_units`.
-- Splits: `create_payment(..., splits=[{"linked_account", "amount", "hold_days"}])`, `supports_splits`,
+- Splits: `create_payment(..., splits=[{"linked_account", "amount", "hold_days"}])`,
+  `supports_splits(gateway, currency, amount=None)`,
   `get_split_gateways`, `get_linked_account`, `submit_linked_account(gateway, ref_doctype, ref_docname,
   details)` (`LinkedAccountDetails`: passed to the gateway, never stored or logged), `sync_linked_account`,
   and `SplitAlreadySettledError`, raised by `refund` once a split was paid out.
@@ -141,7 +144,8 @@ An insert that is already settled is an import and fires neither.
 `configure_test_gateway`, `pay` (with an optional `payment_method`), `set_next_refund_status`, `set_refund_status`, `send_refund_webhook`,
 `send_external_refund_webhook`, `lose_next_refund_answer`, `without_commits`, for races
 `other_connection`, `commit_elsewhere` and `reserve_refund_elsewhere`, and for splits
-`configure_split_test_gateway` (in-memory PayU) and `create_test_linked_account`. `bwh_payments/migrate/frappe_payments.py`
+`configure_split_test_gateway` (in-memory PayU), `configure_route_test_gateway` (in-memory Razorpay Route)
+and `create_test_linked_account`. `bwh_payments/migrate/frappe_payments.py`
 `import_gateways()` turns frappe/payments gateways into profiles with the same names.
 
 ### Payment flow
@@ -228,6 +232,17 @@ the payload the script would hand the page.
   `GatewayUnavailableError`; another 4xx is a `GatewayRefusedError`. A 2xx refund with status `failed` is a
   refusal; a missing or unknown status reads as `pending`. A refund goes to the stored payment id,
   since a payment refunded in full reads `refunded`, not `captured`.
+- **Razorpay Route** (`enable_splits`, INR only; spec in `docs/specs/razorpay-route.md`): each split is a
+  transfer made with the order (`options.order.transfers` on a Payment Link), `on_hold` with no end date, and
+  released by `PATCH /transfers/:id`. Transfers are found through the payment's `order_id` and matched on the
+  linked account; `transfer_id` then holds Razorpay's `trf_` id. A `failed` transfer is not reported, because
+  Razorpay retries it for days. A refund first reverses the payees' shares, since Razorpay refunds from our
+  balance. Reversals have no idempotency key, so `get_missing_reversals` compares `amount_reversed` with
+  `SplitRefund.taken_minor` and sends only the difference: never send a reversal for `amount_minor` itself.
+  A refund refused after a reversal is not raised as `GatewayRefusedError`, so it stays Pending. Onboarding
+  uses `/v2/accounts` with a plain request session, as PayU's does, and `blank_out` removes every value we
+  sent from Razorpay's error. An activated account stays Pending for its first 24 hours (cooling period).
+  Never send `reference_id`: Razorpay refuses it unless `route_code_support` is on for the merchant.
 - **Telr**: no signed webhook. `handle_webhook` returns `None` on purpose; status comes only from
   `get_payment_status`.
 - **Tabby**: unsigned webhooks, checked with a static header token plus a source-IP allowlist.

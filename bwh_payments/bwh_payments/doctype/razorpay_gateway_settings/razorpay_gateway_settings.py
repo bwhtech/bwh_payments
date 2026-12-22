@@ -8,13 +8,16 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import validate_email_address
-from frappe.utils.data import flt
+from frappe.utils.data import add_to_date, flt, get_datetime, now_datetime
 
 from bwh_payments.base_class import (
 	CheckoutSession,
 	EmbeddedCheckout,
+	LinkedAccountDetails,
+	LinkedAccountState,
 	PaymentGatewayBase,
 	RefundResult,
+	SplitTransfer,
 	WebhookEvent,
 )
 from bwh_payments.bwh_payments.utils import add_reference_id, get_localised_url
@@ -25,9 +28,11 @@ from bwh_payments.services.razorpay.base import (
 	RazorpayPayment,
 	RazorpayPaymentDetails,
 	RazorpayRefund,
+	RazorpayTransfer,
 )
 from bwh_payments.services.razorpay.live import LiveRazorpayClient
 from bwh_payments.services.razorpay.stub import StubRazorpayClient
+from bwh_payments.splits import SplitRefund
 
 # Unmapped states stay Pending.
 RAZORPAY_LINK_STATUS_MAP = {
@@ -59,6 +64,24 @@ RAZORPAY_CHECKOUT_SCRIPT = "https://checkout.razorpay.com/v1/checkout.js"
 RAZORPAY_ACCEPTED_REFUND_STATUSES = ("processed", "pending")
 RAZORPAY_FAILED_REFUND_STATUS = "failed"
 
+ROUTE_CURRENCIES = ("INR",)
+# Razorpay refuses a transfer or a reversal under 1 INR.
+ROUTE_MINIMUM_AMOUNT = 1
+ROUTE_MINIMUM_PAISE = 100
+# The linked account has the money. A `failed` transfer is left out: Razorpay tries it again for days.
+ROUTE_TRANSFERRED_STATUSES = ("processed", "partially_reversed", "reversed")
+# Every other activation status is Pending.
+ROUTE_ACTIVATION_STATUS_MAP = {
+	"activated": "Active",
+	"needs_clarification": "Needs Clarification",
+	"suspended": "Suspended",
+}
+# Razorpay takes no transfers to a linked account this soon after it was made.
+ROUTE_COOLING_HOURS = 24
+ROUTE_COOLING_STATUS = "cooling_period"
+# The 4th character of a PAN names its holder's type. Razorpay takes a person's PAN on the stakeholder only.
+PERSONAL_PAN_TYPE = "P"
+
 # Title case: `dict(frappe.request.headers)` drops werkzeug's case-insensitivity.
 RAZORPAY_SIGNATURE_HEADER = "X-Razorpay-Signature"
 RAZORPAY_EVENT_ID_HEADER = "X-Razorpay-Event-Id"
@@ -71,6 +94,7 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 	docs_url = "https://dashboard.razorpay.com/app/website-app-settings/webhooks"
 	supports_embedded_checkout = True
 	idempotent_refunds = True
+	minimum_split_amount = ROUTE_MINIMUM_AMOUNT
 
 	# begin: auto-generated types
 	# This code is auto-generated. Do not modify anything in this block.
@@ -82,16 +106,24 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 
 		cancelled_url: DF.Data | None
 		currency: DF.Link | None
+		enable_splits: DF.Check
 		enabled: DF.Check
 		failure_url: DF.Data | None
 		key_id: DF.Data
 		key_secret: DF.Password
+		route_business_category: DF.Data | None
+		route_business_subcategory: DF.Data | None
 		send_razorpay_notifications: DF.Check
 		success_url: DF.Data | None
 		test_mode: DF.Check
 		treat_authorised_as_paid: DF.Check
 		webhook_secret: DF.Password | None
 	# end: auto-generated types
+
+	def validate(self):
+		# `mandatory_depends_on` only runs in the browser.
+		if self.enable_splits and not (self.route_business_category and self.route_business_subcategory):
+			frappe.throw(_("Splits need a Business Category and a Business Subcategory"))
 
 	def get_gateway_name(self) -> str:
 		return "Razorpay"
@@ -110,6 +142,7 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 		customer: dict | None = None,
 		return_url: str | None = None,
 		description: str | None = None,
+		splits: list | None = None,
 	) -> CheckoutSession:
 		currency = currency or self.currency
 		validate_transaction_currency(currency)
@@ -129,6 +162,8 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 		}
 		if customer_details := get_customer_details(customer or {}):
 			payload["customer"] = customer_details
+		if splits:
+			payload["options"] = {"order": {"transfers": build_transfers(splits, currency, reference)}}
 
 		link = self.get_client().create_payment_link(payload)
 		# A Payment Link has one callback; cancel and failure URLs are only for the storefront.
@@ -147,6 +182,7 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 		reference: str | None = None,
 		customer: dict | None = None,
 		description: str | None = None,
+		splits: list | None = None,
 	) -> EmbeddedCheckout:
 		currency = (currency or self.currency).upper()
 		validate_transaction_currency(currency)
@@ -156,6 +192,8 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 			"receipt": reference,
 			"notes": {"reference_id": reference or ""},
 		}
+		if splits:
+			payload["transfers"] = build_transfers(splits, currency, reference)
 		order = self.get_client().create_order(payload)
 		return EmbeddedCheckout(
 			session_id=order.id,
@@ -322,9 +360,55 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 		currency: str | None = None,
 		idempotency_key: str | None = None,
 		transaction_ref: str | None = None,
+		split_refunds: list[SplitRefund] | None = None,
+	) -> RefundResult:
+		payment_id = transaction_ref or self.find_refundable_payment_id(session_id)
+		if not split_refunds:
+			return self.send_refund(payment_id, amount, currency, idempotency_key)
+
+		# First the payees' shares, as Razorpay refunds from our balance and they hold most of the payment.
+		took_back = False
+		try:
+			for transfer_id, paise in self.get_missing_reversals(session_id, payment_id, split_refunds):
+				self.get_client().reverse_transfer(transfer_id, paise)
+				took_back = True
+			return self.send_refund(payment_id, amount, currency, idempotency_key)
+		except GatewayRefusedError as error:
+			if not took_back:
+				raise
+			reason = str(error)
+		# Not a refusal: failing the refund would release the rest to a payee who gave a share back for
+		# nothing. It stays Pending, is sent once more, and a second refusal waits for a person.
+		frappe.throw(
+			_("Razorpay took back the payee's share but has not made the refund yet: {0}").format(reason)
+		)
+
+	def get_missing_reversals(
+		self, session_id: str, payment_id: str, split_refunds: list[SplitRefund]
+	) -> list[tuple[str, int]]:
+		"""The transfers to reverse, and by how much. Razorpay has no idempotency key for reversals, so this
+		counts what it already reversed, and a refund sent again reverses only what is missing."""
+		transfers = self.get_transfers_by_account(session_id, payment_id)
+		reversals = []
+		for split_refund in split_refunds:
+			transfer = transfers.get(split_refund.account_id)
+			missing = split_refund.taken_minor - (transfer.amount_reversed if transfer else 0)
+			# The platform carries what is too small to reverse until a later refund adds to it.
+			if missing < ROUTE_MINIMUM_PAISE:
+				continue
+			if not transfer or not is_transferred(transfer):
+				raise GatewayRefusedError(
+					_(
+						"Razorpay has not paid this payment's share out yet, so it cannot be taken back. Try later"
+					)
+				)
+			reversals.append((transfer.id, missing))
+		return reversals
+
+	def send_refund(
+		self, payment_id: str, amount: float, currency: str | None, idempotency_key: str | None
 	) -> RefundResult:
 		currency = currency or self.currency
-		payment_id = transaction_ref or self.find_refundable_payment_id(session_id)
 		refund = self.get_client().create_refund(
 			payment_id, to_minor_units(amount, currency), idempotency_key=idempotency_key
 		)
@@ -340,6 +424,182 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 		if refund.amount is not None:
 			amount = flt(from_minor_units(refund.amount, currency))
 		return RefundResult(refund_id=refund.id, status=status, amount=amount)
+
+	def split_currencies(self) -> tuple[str, ...]:
+		return ROUTE_CURRENCIES if self.enable_splits else ()
+
+	def get_transfers_by_account(
+		self, session_id: str, payment_id: str | None
+	) -> dict[str, RazorpayTransfer]:
+		"""The transfers made with the payment's order. An account gets at most one of them."""
+		client = self.get_client()
+		order_id = session_id
+		if not is_order(session_id):
+			order_id = payment_id and client.get_payment(payment_id).order_id
+		if not order_id:
+			return {}
+		return {transfer.recipient: transfer for transfer in client.get_order_transfers(order_id)}
+
+	def get_split_transfers(self, request) -> list[SplitTransfer]:
+		payment_id = request.gateway_transaction_ref or self.get_transaction_ref(request.order_ref)
+		transfers = self.get_transfers_by_account(request.order_ref, payment_id)
+		return [
+			SplitTransfer(
+				split=split.name,
+				# Someone may have ended the hold on Razorpay's dashboard.
+				status="Settled" if transfer.on_hold is False else "Held",
+				gateway_status=transfer.status,
+				transfer_id=transfer.id,
+			)
+			for split in request.splits
+			if (transfer := transfers.get(split.account_id)) and is_transferred(transfer)
+		]
+
+	def release_split(self, request, split) -> SplitTransfer:
+		transfer = self.get_client().release_transfer(split.transfer_id)
+		# A refund that fails after Razorpay took it leaves the payee without the share it gave back. So does
+		# a reversal made on Razorpay's dashboard, so a person decides.
+		short = transfer.amount_reversed - request.get_split_taken()[split.name]
+		if short > 0:
+			request.alert_system_managers(
+				_("Split {0} was paid out short").format(split.name),
+				_(
+					"Razorpay took {0} {1} more back from {2} for payment request {3} than its refunds here need."
+					" If nobody reversed it on purpose on Razorpay's dashboard, send the payee the difference."
+				).format(
+					from_minor_units(short, request.currency_code),
+					request.currency_code,
+					split.linked_account,
+					request.name,
+				),
+			)
+		return SplitTransfer(split=split.name, status="Settled", gateway_status="released")
+
+	def submit_linked_account(self, account, details: LinkedAccountDetails) -> None:
+		"""Each step creates its part once and updates it on a resubmission, so corrected details reach
+		Razorpay. It never changes a linked account's email or business type."""
+		reference = frappe.parse_json(account.gateway_reference or "{}")
+		# Linked by hand from Razorpay's dashboard: onboarding it again would create a second account.
+		if "account_id" not in reference and account.account_id:
+			frappe.throw(
+				_("{0} was linked by hand on Razorpay and cannot be onboarded here").format(account.name)
+			)
+		client = self.get_client()
+		profile = self.build_linked_account(details)
+		if "account_id" not in reference:
+			reference["account_id"] = client.create_account(
+				{
+					"type": "route",
+					"email": details.email,
+					"business_type": details.business_type.value,
+					**profile,
+				}
+			).id
+			# Not the row's creation: a refused first submit can leave the row days older than the account.
+			reference["account_created_at"] = str(now_datetime())
+			account.save_gateway_reference(reference)
+		else:
+			client.update_account(reference["account_id"], profile)
+
+		account_id = reference["account_id"]
+		stakeholder = build_stakeholder(details)
+		if "stakeholder_id" not in reference:
+			reference["stakeholder_id"] = client.create_stakeholder(account_id, stakeholder).id
+			account.save_gateway_reference(reference)
+		else:
+			client.update_stakeholder(account_id, reference["stakeholder_id"], stakeholder)
+
+		if "product_id" not in reference:
+			reference["product_id"] = client.request_route_product(account_id).id
+			account.save_gateway_reference(reference)
+		client.update_route_product(
+			account_id,
+			reference["product_id"],
+			{
+				"account_number": details.bank_account_number,
+				"ifsc_code": details.ifsc_code,
+				"beneficiary_name": details.beneficiary_name,
+			},
+		)
+
+	def build_linked_account(self, details: LinkedAccountDetails) -> dict:
+		address = details.address
+		registered = {
+			"street1": address.line1,
+			"city": address.city,
+			"state": address.state,
+			"postal_code": address.postal_code,
+			"country": address.country,
+		}
+		if address.line2:
+			registered["street2"] = address.line2
+		legal_info = {} if is_personal_pan(details.pan) else {"pan": details.pan}
+		if details.gstin:
+			legal_info["gst"] = details.gstin
+		linked_account = {
+			"phone": details.phone,
+			"legal_business_name": details.legal_name,
+			"contact_name": details.contact_name,
+			"profile": {
+				"category": self.route_business_category,
+				"subcategory": self.route_business_subcategory,
+				"addresses": {"registered": registered},
+			},
+		}
+		if legal_info:
+			linked_account["legal_info"] = legal_info
+		return linked_account
+
+	def get_linked_account_state(self, account) -> LinkedAccountState | None:
+		reference = frappe.parse_json(account.gateway_reference or "{}")
+		# Linked by hand, or an onboarding that stopped early: there is no product to ask about.
+		if "product_id" not in reference:
+			return None
+
+		product = self.get_client().get_route_product(reference["account_id"], reference["product_id"])
+		status = ROUTE_ACTIVATION_STATUS_MAP.get(
+			(product.activation_status or "").strip().casefold(), "Pending"
+		)
+		gateway_status = product.activation_status
+		# The hourly sync asks again. A checkout that names the account before then would fail.
+		cooled_at = add_to_date(get_datetime(reference["account_created_at"]), hours=ROUTE_COOLING_HOURS)
+		if status == "Active" and cooled_at > now_datetime():
+			status, gateway_status = "Pending", ROUTE_COOLING_STATUS
+		return LinkedAccountState(
+			status=status,
+			gateway_status=gateway_status,
+			account_id=reference["account_id"],
+			requirements=product.requirements or [],
+		)
+
+
+def build_transfers(splits: list, currency: str, reference: str | None) -> list[dict]:
+	"""Held with no end date: we release each one, so a pending refund can keep it back."""
+	return [
+		{
+			"account": split.account_id,
+			"amount": to_minor_units(split.amount, currency),
+			"currency": currency.upper(),
+			"on_hold": True,
+			"notes": {"reference_id": reference or ""},
+		}
+		for split in splits
+	]
+
+
+def is_transferred(transfer: RazorpayTransfer) -> bool:
+	return (transfer.status or "").strip().casefold() in ROUTE_TRANSFERRED_STATUSES
+
+
+def is_personal_pan(pan: str) -> bool:
+	return pan[3:4].upper() == PERSONAL_PAN_TYPE
+
+
+def build_stakeholder(details: LinkedAccountDetails) -> dict:
+	stakeholder = {"name": details.contact_name, "email": details.email}
+	if is_personal_pan(details.pan):
+		stakeholder["kyc"] = {"pan": details.pan}
+	return stakeholder
 
 
 def read_refund_status(refund: RazorpayRefund) -> str:
