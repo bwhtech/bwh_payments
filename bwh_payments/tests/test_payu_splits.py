@@ -552,6 +552,14 @@ class TestSplitRefunds(PayUSplitTestCase):
 		self.settle(first)
 		self.assertEqual(get_split(payment_request).status, "Held")
 
+	def test_split_refunds_are_saved_as_text(self):
+		# Frappe version-16 refuses a list in a JSON field, which would block every split refund there.
+		# Not dispatched, as that reloads the refund, and the database returns text either way.
+		with patch.object(GatewayPaymentRequest, "dispatch_refund", return_value=None):
+			refund = self.make_held_split().create_refund(500)
+
+		self.assertIsInstance(refund.split_refunds, str)
+
 	def test_a_failed_refund_frees_its_share(self):
 		payment_request = self.make_held_split()
 		StubPayUClient.refuse_next_refund()

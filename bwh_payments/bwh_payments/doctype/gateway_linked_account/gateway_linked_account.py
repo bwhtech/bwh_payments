@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Build With Hussain and contributors
 # For license information, please see license.txt
 
+import json
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
@@ -63,7 +65,8 @@ class GatewayLinkedAccount(Document):
 			{
 				"status": state.status,
 				"gateway_status": state.gateway_status,
-				"requirements": state.requirements,
+				# Dumped, as version-16 refuses a list.
+				"requirements": json.dumps(state.requirements),
 				"account_id": state.account_id or self.account_id,
 			}
 		)

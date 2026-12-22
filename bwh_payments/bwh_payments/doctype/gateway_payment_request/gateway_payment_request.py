@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Build With Hussain and contributors
 # For license information, please see license.txt
 
+import json
 from collections import defaultdict
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -582,8 +583,8 @@ class GatewayPaymentRequest(Document):
 				"amount": amount,
 				"reference": reference,
 				"payment_entry": payment_entry,
-				# None marks a plain refund, even on a split payment.
-				"split_refunds": [asdict(split_refund) for split_refund in split_refunds]
+				# None marks a plain refund, even on a split payment. Dumped, as version-16 refuses a list.
+				"split_refunds": json.dumps([asdict(split_refund) for split_refund in split_refunds])
 				if split_refunds
 				else None,
 			}
