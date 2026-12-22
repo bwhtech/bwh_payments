@@ -1,35 +1,46 @@
 """Entry points for other apps. Nothing here checks permissions, so never whitelist these."""
 
 import frappe
+import pydantic
 from frappe import _
 
-from bwh_payments.base_class import GatewayInfo, GatewayOption
+from bwh_payments.base_class import GatewayInfo, GatewayOption, LinkedAccountDetails
 from bwh_payments.bwh_payments.doctype.gateway_payment_request.gateway_payment_request import (
 	GatewayPaymentRequest,
+	SplitAlreadySettledError,
 )
 from bwh_payments.bwh_payments.doctype.gateway_refund.gateway_refund import normalise_refund_status
 from bwh_payments.bwh_payments.utils import (
+	fresh_named_lock,
 	get_available_payment_modes,
 	get_gateway_settings,
 	get_gateway_settings_doctypes,
+	get_split_gateways,
 	resolve_payment_mode,
 	supports_currency,
+	supports_splits,
 )
 from bwh_payments.currency import from_minor_units, to_minor_units, validate_transaction_currency
 
 __all__ = [
 	"GatewayInfo",
 	"GatewayOption",
+	"SplitAlreadySettledError",
 	"confirm_embedded_payment",
 	"create_payment",
 	"from_minor_units",
 	"get_gateway_options",
 	"get_gateways",
+	"get_linked_account",
 	"get_payment_gateways",
+	"get_split_gateways",
 	"record_external_payment",
 	"record_external_refund",
 	"refund",
 	"resolve_payment_mode",
+	"submit_linked_account",
+	"supports_splits",
+	"sync_linked_account",
 	"sync_refunds",
 	"to_minor_units",
 	"validate_currency",
@@ -48,6 +59,7 @@ def create_payment(
 	currency: str,
 	gateway: str,
 	checkout: str = "redirect",
+	splits: list[dict] | None = None,
 	**fields,
 ) -> GatewayPaymentRequest:
 	"""Send the shopper to the returned request's `order_url`. The referenced document's
@@ -61,6 +73,9 @@ def create_payment(
 	request's `checkout` is then "Embedded", `get_embedded_checkout()` gives the page its script and
 	options, and `confirm_embedded_payment` takes what the script hands back. Any other gateway
 	falls back to a redirect.
+
+	`splits` pays shares to Active Gateway Linked Accounts: `{"linked_account", "amount", "hold_days"}`,
+	amounts in major units, held for `hold_days` after the payment.
 	"""
 	if checkout not in CHECKOUT_MODES:
 		frappe.throw(_("Checkout must be one of {0}").format(", ".join(CHECKOUT_MODES)))
@@ -78,6 +93,15 @@ def create_payment(
 			"currency_code": currency,
 			"gateway": gateway,
 			"checkout": CHECKOUT_MODES[checkout],
+			# Only these keys, so a caller cannot set a split's status or ledger.
+			"splits": [
+				{
+					"linked_account": split["linked_account"],
+					"amount": split["amount"],
+					"hold_days": split.get("hold_days", 0),
+				}
+				for split in splits or []
+			],
 			**fields,
 		}
 	).insert(ignore_permissions=True)
@@ -195,3 +219,65 @@ def record_external_refund(
 	)
 	gateway_refund.flags.imported = True
 	return gateway_refund.insert(ignore_permissions=True)
+
+
+def get_linked_account(gateway: str, ref_doctype: str, ref_docname: str) -> str | None:
+	"""The payee's Active account on `gateway`, else its newest one that is not Suspended. Only an Active one
+	receives money."""
+	accounts = frappe.get_all(
+		"Gateway Linked Account",
+		filters={
+			"gateway": gateway,
+			"ref_doctype": ref_doctype,
+			"ref_docname": ref_docname,
+			"status": ["!=", "Suspended"],
+		},
+		fields=["name", "status"],
+		order_by="creation desc",
+	)
+	for account in accounts:
+		if account.status == "Active":
+			return account.name
+	return accounts[0].name if accounts else None
+
+
+def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, details: dict):
+	"""Onboard the payee on `gateway`, or resume an onboarding that stopped, and return its account.
+
+	`details` (`LinkedAccountDetails`) go to the gateway only: they are never stored or logged.
+	"""
+	invalid = []
+	try:
+		details = LinkedAccountDetails.model_validate(details)
+	except pydantic.ValidationError as error:
+		invalid = sorted({".".join(str(part) for part in item["loc"]) for item in error.errors()})
+	# Thrown outside the except block: pydantic's message repeats the values, PAN and bank details included.
+	if invalid:
+		frappe.throw(_("Invalid payee details: {0}").format(", ".join(invalid)))
+
+	# Two submits at once would each create a child merchant.
+	with fresh_named_lock(f"bwh_linked_account:{gateway}:{ref_doctype}:{ref_docname}"):
+		if name := get_linked_account(gateway, ref_doctype, ref_docname):
+			account = frappe.get_doc("Gateway Linked Account", name)
+		else:
+			account = frappe.get_doc(
+				{
+					"doctype": "Gateway Linked Account",
+					"gateway": gateway,
+					"ref_doctype": ref_doctype,
+					"ref_docname": ref_docname,
+				}
+			).insert(ignore_permissions=True)
+			# Committed before the gateway call, so the ids each onboarding step returns have a row to land on.
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit
+
+		get_gateway_settings(gateway).submit_linked_account(account, details)
+	account.reload()
+	account.update_from_gateway()
+	return account
+
+
+def sync_linked_account(linked_account: str):
+	account = frappe.get_doc("Gateway Linked Account", linked_account)
+	account.update_from_gateway()
+	return account

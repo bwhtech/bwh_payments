@@ -50,6 +50,10 @@ the checkout link stays payable after the shopper leaves it. `create_session` al
 `transaction_ref` (the request's `gateway_transaction_ref`), and the same key always names the same refund.
 Only such a gateway gets them, so other gateways keep their old signature. Such a gateway raises
 `services.GatewayRefusedError` only when it answered no.
+Split payments are optional too: `split_currencies` (empty = no splits), `get_split_transfers`,
+`release_split` (None = the gateway releases on its own), `submit_linked_account` and
+`get_linked_account_state` (None = cannot say, the status stays). `refund_payment` also gets keyword-only
+`split_refunds` (`splits.SplitRefund`), passed only for a split refund.
 Results are pydantic models: `CheckoutSession`, `RefundResult`, and `WebhookEvent | None` (a payment event
 carries `session_id` and, when only the webhook names the settled payment, `transaction_ref`; a refund
 event `refund_id`, `refund_amount` and `transaction_ref`; a payment event with `sync_status` makes the
@@ -107,6 +111,26 @@ as it stands.
 - `record_external_payment` / `record_external_refund`: import history settled elsewhere, idempotent,
   no callbacks.
 - `to_minor_units`, `from_minor_units`.
+- Splits: `create_payment(..., splits=[{"linked_account", "amount", "hold_days"}])`, `supports_splits`,
+  `get_split_gateways`, `get_linked_account`, `submit_linked_account(gateway, ref_doctype, ref_docname,
+  details)` (`LinkedAccountDetails`: passed to the gateway, never stored or logged), `sync_linked_account`,
+  and `SplitAlreadySettledError`, raised by `refund` once a split was paid out.
+
+### Split payments
+
+A request with `splits` (child `Gateway Payment Split`) pays each share to an Active `Gateway Linked
+Account`. On the move to `Paid`, `hold_until = now + hold_days` and `confirm_splits` is enqueued after
+commit; the hourly `sync_splits` marks `Pending` rows `Held`, fails rows still unconfirmed 24 h after the
+payment (one Error Log and System Manager email), and releases `Held` rows once due (`Settled`), but
+not while a refund on the request is Pending or once a split was refunded in full. Pending split refunds
+are synced first, and unanswered ones are resent with their key like any refund. Unlike other refunds, a
+resent split refund that the gateway refuses stays Pending with its `error` set and is not sent again: the
+first send may have been taken, so a person settles it with `apply_gateway_status`. Refunds, resends
+and releases all run under `fresh_named_lock(f"bwh_split_{name}")`, which commits once the lock is
+held so reads see the last holder's work (MariaDB runs at REPEATABLE READ). `splits.allocate_refund` works in integer
+minor units on running totals: each split's `taken` counts every Processed and Pending refund (from
+`Gateway Refund.split_refunds`), so a refund never takes a Pending refund's share twice. `reversed_amount`
+counts Processed refunds only. The hourly `sync_linked_accounts` follows onboarding until Active.
 
 Callbacks on the referenced document: when a request turns `Paid`, `on_update` calls
 `run_method("on_payment_authorized", "Completed")` once (the frappe/payments convention). Every Gateway
@@ -115,8 +139,9 @@ An insert that is already settled is an import and fires neither.
 
 `bwh_payments/testing.py` lets consumer apps test against the in-memory gateway without naming a provider:
 `configure_test_gateway`, `pay` (with an optional `payment_method`), `set_next_refund_status`, `set_refund_status`, `send_refund_webhook`,
-`send_external_refund_webhook`, `lose_next_refund_answer`, `without_commits`, and for races
-`other_connection`, `commit_elsewhere` and `reserve_refund_elsewhere`. `bwh_payments/migrate/frappe_payments.py`
+`send_external_refund_webhook`, `lose_next_refund_answer`, `without_commits`, for races
+`other_connection`, `commit_elsewhere` and `reserve_refund_elsewhere`, and for splits
+`configure_split_test_gateway` (in-memory PayU) and `create_test_linked_account`. `bwh_payments/migrate/frappe_payments.py`
 `import_gateways()` turns frappe/payments gateways into profiles with the same names.
 
 ### Payment flow
@@ -156,7 +181,8 @@ An insert that is already settled is an import and fires neither.
    as no answer, an unreadable answer or a failed log write, may come after the gateway made the refund, so
    it stays `Pending` without a `refund_id`, its amount still reserved. `sync_refunds`, a sync webhook and a
    refund webhook send it again with the same key, which returns the refund the gateway already made, or
-   makes it now. A refusal of that resend fails the refund, unless another worker settled it first. Pending refunds
+   makes it now. A refusal of that resend fails the refund (a split refund is held instead, see Split
+   payments), unless another worker settled it first. Pending refunds
    settle by refund webhook or `sync_refunds`; a refund raised on the gateway's dashboard arrives by
    webhook and is found through `gateway_transaction_ref`. `refund()` and `release_if_unpaid()` are not
    whitelisted: Frappe's `run_doc_method` checks only read permission.
@@ -231,7 +257,13 @@ the payload the script would hand the page.
   refund is read back from PayU with `check_action_status` and must be `action: refund`: PayU logs the
   capture under the same sequential ids. `list_refunds` reads every action by PayU ID (`var2=payuid`).
   PayU's replies arrive as JSON text, not a JSON content type. A failed attempt stays Pending, because
-  the shopper can retry on the same txnid. INR only.
+  the shopper can retry on the same txnid. INR only. With `enable_splits`, the form adds `api_version=7`
+  and `splitRequest` (hashed after the salt; the platform fee is `aggregatorCharges` on the first payee),
+  releases use `release_settlement` (numeric child `mid`; "already accepted" counts as released), and split
+  refunds also send `var8`. Refunds are `idempotent_refunds`: the key goes as the refund token `var2`, and
+  PayU's `status: 0` answer is a `GatewayRefusedError`. Onboarding goes through PayU Hub OAuth and
+  `/api/v3/product_accounts`, called with a plain request session, not `make_request`, whose failure log
+  would hold the payee's PAN. A hand-linked account (no `uuid` in `gateway_reference`) keeps its status.
 - **Braintree**: official SDK, no hosted page. `create_session` returns our own random 32-character
   token as `session_id` and points `redirect_url` at our own `start_checkout`, which renders Drop-in
   (`templates/braintree_checkout.html`), as PayU's does. Both it and the guest endpoint
@@ -292,7 +324,10 @@ and `create_refund` (the reservation) commit. That is why the Stripe and Razorpa
 `testing.without_commits()`. Stub event ids are unique by default: webhook logs dedupe redeliveries.
 
 Reuse the fixtures `configure_stripe_gateway` and `make_payment_request` (in
-`test_gateway_payment_request.py`) and `configure_razorpay_gateway` (in `test_razorpay_gateway_settings.py`).
+`test_gateway_payment_request.py`), `configure_razorpay_gateway` (in `test_razorpay_gateway_settings.py`),
+and `PayUSplitTestCase` / `make_linked_account` (in `test_gateway_linked_account.py`), whose tests run inside
+`without_commits()` so nothing escapes the rollback. Error Log lives in SQLite on Frappe 17: query it with
+`frappe.get_all`, and it is not rolled back.
 Tests inside a doctype folder set `IGNORE_TEST_RECORD_DEPENDENCIES` to avoid pulling in ERPNext test
 records. Do not set it in `bwh_payments/tests/`: Frappe raises `NotImplementedError` outside a doctype
 folder, and loads no test records there anyway. Webhook tests

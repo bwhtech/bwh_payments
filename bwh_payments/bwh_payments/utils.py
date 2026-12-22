@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import frappe
+from frappe import _
 from frappe.model.base_document import get_controller
 from frappe.utils.caching import redis_cache
 
@@ -52,6 +53,21 @@ def get_gateway_settings(gateway: str):
 	return frappe.get_cached_doc(
 		frappe.get_cached_value("Payment Gateway Profile", gateway, "gateway_settings")
 	)
+
+
+def supports_splits(gateway: str, currency: str) -> bool:
+	return gateway in get_available_payment_modes() and (
+		currency.strip().upper() in get_gateway_settings(gateway).split_currencies()
+	)
+
+
+def get_split_gateways() -> list[str]:
+	"""Enabled gateways that can split a payment, in at least one currency."""
+	return [
+		gateway
+		for gateway in get_available_payment_modes()
+		if get_gateway_settings(gateway).split_currencies()
+	]
 
 
 def get_gateway_settings_doctypes() -> list[str]:
@@ -127,3 +143,36 @@ def is_local_path(url: str | None) -> bool:
 		return False
 	parts = urlsplit(url)
 	return not (parts.scheme or parts.netloc)
+
+
+def acquire_named_lock(name: str, timeout: int):
+	"""A MariaDB named lock: unlike a row lock it survives the commits `create_request_log` makes."""
+	if not frappe.db.sql("SELECT GET_LOCK(%s, %s)", (name, timeout))[0][0]:
+		frappe.throw(_("Another payment attempt for this order is in progress. Please wait and retry."))
+
+
+def release_named_lock(name: str):
+	frappe.db.sql("SELECT RELEASE_LOCK(%s)", (name,))
+
+
+@contextmanager
+def named_lock(name: str, timeout: int = 30):
+	acquire_named_lock(name, timeout)
+	try:
+		yield
+	finally:
+		release_named_lock(name)
+
+
+@contextmanager
+def fresh_named_lock(name: str, timeout: int = 30):
+	"""A named lock whose reads see everything committed before it was taken.
+
+	At REPEATABLE READ a transaction keeps the snapshot of its first read, which can predate another
+	session's work under the same lock. The commit on entry starts a fresh one; the commit on success keeps
+	the work done under the lock before it is released.
+	"""
+	with named_lock(name, timeout):
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+		yield
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit

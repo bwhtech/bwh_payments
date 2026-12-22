@@ -43,6 +43,7 @@ class GatewayRefund(Document):
 		payment_request: DF.Link
 		reference: DF.Data | None
 		refund_id: DF.Data | None
+		split_refunds: DF.JSON | None
 		status: DF.Literal["Pending", "Processed", "Failed"]
 	# end: auto-generated types
 

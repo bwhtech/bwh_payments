@@ -18,7 +18,15 @@
   "column_break_urls",
   "failure_url",
   "column_break_urls_two",
-  "cancelled_url"
+  "cancelled_url",
+  "section_break_splits",
+  "enable_splits",
+  "parent_mid",
+  "default_business_category_id",
+  "default_business_sub_category_id",
+  "column_break_splits",
+  "hub_client_id",
+  "hub_client_secret"
  ],
  "fields": [
   {
@@ -93,12 +101,58 @@
    "fieldtype": "Data",
    "label": "Cancelled URL",
    "options": "URL"
+  },
+  {
+   "fieldname": "section_break_splits",
+   "fieldtype": "Section Break",
+   "label": "Split Settlements"
+  },
+  {
+   "default": "0",
+   "description": "Pays a share of each payment to a child merchant. Needs a PayU aggregator account.",
+   "fieldname": "enable_splits",
+   "fieldtype": "Check",
+   "label": "Enable Splits"
+  },
+  {
+   "depends_on": "eval:doc.enable_splits",
+   "fieldname": "parent_mid",
+   "fieldtype": "Data",
+   "label": "Parent MID"
+  },
+  {
+   "depends_on": "eval:doc.enable_splits",
+   "fieldname": "default_business_category_id",
+   "fieldtype": "Int",
+   "label": "Default Business Category ID"
+  },
+  {
+   "depends_on": "eval:doc.enable_splits",
+   "fieldname": "default_business_sub_category_id",
+   "fieldtype": "Int",
+   "label": "Default Business Sub Category ID"
+  },
+  {
+   "fieldname": "column_break_splits",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "eval:doc.enable_splits",
+   "fieldname": "hub_client_id",
+   "fieldtype": "Data",
+   "label": "Hub Client ID"
+  },
+  {
+   "depends_on": "eval:doc.enable_splits",
+   "fieldname": "hub_client_secret",
+   "fieldtype": "Password",
+   "label": "Hub Client Secret"
   }
  ],
  "grid_page_length": 50,
  "issingle": 1,
  "links": [],
- "modified": "2026-10-14 10:54:33.569507",
+ "modified": "2026-12-18 03:33:11.175875",
  "modified_by": "Administrator",
  "module": "BWH Payments",
  "name": "PayU Gateway Settings",

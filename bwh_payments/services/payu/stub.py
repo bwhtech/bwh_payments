@@ -7,7 +7,16 @@ from urllib.parse import urlencode
 import frappe
 from frappe import _
 
-from bwh_payments.services.payu.base import BasePayUClient, PayURefund, PayUTransaction
+from bwh_payments.services import GatewayRefusedError
+from bwh_payments.services.payu.base import (
+	BasePayUClient,
+	PayUChildMerchant,
+	PayUCommandResult,
+	PayURefund,
+	PayUSplitInfo,
+	PayUSubAccount,
+	PayUTransaction,
+)
 
 
 class StubPayUClient(BasePayUClient):
@@ -15,9 +24,22 @@ class StubPayUClient(BasePayUClient):
 
 	transactions: ClassVar[dict[str, PayUTransaction]] = {}
 	refunds: ClassVar[dict[str, PayURefund]] = {}
-	# PayU's own shape: var1 = mihpayid, var2 = token, var3 = amount.
+	# PayU's own shape: var1 = mihpayid, var2 = token, var3 = amount, and var8 (split refunds) when set.
 	created_refunds: ClassVar[list[dict]] = []
 	refund_error: ClassVar[str | None] = None
+	# The splits PayU holds, by mihpayid, in `get_split_info`'s shape.
+	splits: ClassVar[dict[str, list[dict]]] = {}
+	split_status: ClassVar[str] = "success"
+	# Accepted releases: var1 = mihpayid, var2 = child mid.
+	released: ClassVar[list[dict]] = []
+	release_error: ClassVar[str | None] = None
+	# mihpayids PayU released before we asked, e.g. on a retry whose answer was lost.
+	released_already: ClassVar[set[str]] = set()
+	# Onboarding requests as sent: the child merchant payloads, and {"uuid", "bank"} per bank update.
+	created_children: ClassVar[list[dict]] = []
+	bank_updates: ClassVar[list[dict]] = []
+	sub_accounts: ClassVar[dict[str, PayUSubAccount]] = {}
+	failing_onboarding_step: ClassVar[str | None] = None
 
 	@classmethod
 	def reset(cls):
@@ -25,6 +47,15 @@ class StubPayUClient(BasePayUClient):
 		cls.refunds = {}
 		cls.created_refunds = []
 		cls.refund_error = None
+		cls.splits = {}
+		cls.split_status = "success"
+		cls.released = []
+		cls.release_error = None
+		cls.released_already = set()
+		cls.created_children = []
+		cls.bank_updates = []
+		cls.sub_accounts = {}
+		cls.failing_onboarding_step = None
 
 	@classmethod
 	def set_status(cls, txnid: str, unmappedstatus: str) -> str:
@@ -36,9 +67,17 @@ class StubPayUClient(BasePayUClient):
 		return transaction.mihpayid
 
 	@classmethod
-	def pay(cls, txnid: str) -> str:
-		"""Capture the payment and return its mihpayid. PayU also logs the capture as an action."""
+	def pay(cls, txnid: str, split_request: dict | None = None) -> str:
+		"""Capture the payment and return its mihpayid. PayU also logs the capture as an action.
+
+		With `split_request` (the checkout's `splitRequest`), PayU holds each payee's share.
+		"""
 		mihpayid = cls.set_status(txnid, "captured")
+		if split_request:
+			cls.splits[mihpayid] = [
+				{"aggregatorSubTxnId": split.get("aggregatorSubTxnId")}
+				for split in split_request["splitInfo"].values()
+			]
 		capture = PayURefund(
 			request_id=new_request_id(), status="SUCCESS", mihpayid=mihpayid, action="capture"
 		)
@@ -60,18 +99,73 @@ class StubPayUClient(BasePayUClient):
 	def refuse_next_refund(cls, message: str = "Refund amount exceeds the captured amount"):
 		cls.refund_error = message
 
+	@classmethod
+	def fail_next_release(cls, message: str):
+		cls.release_error = message
+
+	@classmethod
+	def fail_next_onboarding_call(cls, step: str):
+		"""Refuse the next "child" (create) or "bank" (update) onboarding call."""
+		cls.failing_onboarding_step = step
+
+	@classmethod
+	def set_sub_account(
+		cls, mid: str, onboarding_completed: bool, pg_key: str | None, rejection_reasons: list[dict]
+	):
+		cls.sub_accounts[mid] = PayUSubAccount(
+			onboarding_completed=onboarding_completed,
+			pg_key=pg_key,
+			rejection_reasons=rejection_reasons,
+		)
+
+	def refuse_onboarding_call(self, step: str):
+		if self.failing_onboarding_step == step:
+			type(self).failing_onboarding_step = None
+			frappe.throw(_("PayU rejected the request: {0}").format("service unavailable"))
+
+	def create_child_merchant(self, payload: dict) -> PayUChildMerchant:
+		self.refuse_onboarding_call("child")
+		self.created_children.append(payload)
+		return PayUChildMerchant(
+			uuid=frappe.generate_hash(length=16), mid=str(random.randrange(10**6, 10**7))
+		)
+
+	def update_child_bank(self, uuid: str, bank: dict) -> None:
+		self.refuse_onboarding_call("bank")
+		self.bank_updates.append({"uuid": uuid, "bank": bank})
+
+	def get_sub_account(self, parent_mid: str, mid: str) -> PayUSubAccount | None:
+		sub_account = self.sub_accounts.get(mid)
+		return sub_account and sub_account.model_copy()
+
+	def get_split_info(self, mihpayid: str) -> PayUSplitInfo:
+		splits = self.splits.get(mihpayid)
+		if not splits:
+			return PayUSplitInfo()
+		return PayUSplitInfo.model_validate({"splitStatus": self.split_status, "splits": splits})
+
+	def release_settlement(self, mihpayid: str, child_mid: str) -> PayUCommandResult:
+		if message := self.release_error:
+			type(self).release_error = None
+			return PayUCommandResult(status="0", msg=message)
+		if mihpayid in self.released_already:
+			return PayUCommandResult(status="0", msg="Release request is already accepted")
+		self.released.append({"var1": mihpayid, "var2": child_mid})
+		return PayUCommandResult(status="1", msg="Release request accepted")
+
 	def verify_payment(self, txnid: str) -> PayUTransaction:
 		if txnid not in self.transactions:
 			return PayUTransaction(mihpayid="Not Found", status="Not Found")
 		return self.transactions[txnid].model_copy()
 
-	def refund(self, mihpayid: str, token: str, amount: str) -> PayURefund:
-		self.created_refunds.append({"var1": mihpayid, "var2": token, "var3": amount})
+	def refund(self, mihpayid: str, token: str, amount: str, split_refunds: dict | None = None) -> PayURefund:
+		var8 = {"var8": split_refunds} if split_refunds else {}
+		self.created_refunds.append({"var1": mihpayid, "var2": token, "var3": amount, **var8})
 		if message := self.refund_error:
 			type(self).refund_error = None
-			frappe.throw(_("PayU rejected the request: {0}").format(message))
+			raise GatewayRefusedError(_("PayU rejected the request: {0}").format(message))
 		if not any(transaction.mihpayid == mihpayid for transaction in self.transactions.values()):
-			frappe.throw(_("PayU rejected the request: {0}").format("invalid mihpayid"))
+			raise GatewayRefusedError(_("PayU rejected the request: {0}").format("invalid mihpayid"))
 
 		refund = PayURefund(
 			request_id=new_request_id(), status="queued", amt=amount, mihpayid=mihpayid, action="refund"
@@ -102,6 +196,7 @@ def build_payment_event(
 	unmappedstatus: str = "captured",
 	additional_charges: str | None = None,
 	amount: str = "100.00",
+	split_info: str | None = None,
 ) -> bytes:
 	"""The form PayU posts to surl, furl and the payment webhook, signed with the reverse hash."""
 	transaction = StubPayUClient.transactions.get(txnid)
@@ -119,8 +214,12 @@ def build_payment_event(
 		**{f"udf{index}": "" for index in range(1, 6)},
 	}
 	# Written out apart from the controller, so a wrong formula there fails the tests.
+	status = fields["status"]
+	if split_info:
+		fields["splitInfo"] = split_info
+		status = f"{status}|{split_info}"
 	reverse = (
-		f"{salt}|{fields['status']}|||||||||||{fields['email']}|{fields['firstname']}"
+		f"{salt}|{status}|||||||||||{fields['email']}|{fields['firstname']}"
 		f"|{fields['productinfo']}|{amount}|{txnid}|{key}"
 	)
 	if additional_charges:
