@@ -80,16 +80,7 @@ def configure_route_test_gateway(name: str = ROUTE_TEST_GATEWAY) -> str:
 
 	It shares its settings with `configure_test_gateway`, so the last one called decides whether both split.
 	"""
-	return configure_gateway(
-		name,
-		SETTINGS,
-		{
-			**RAZORPAY_TEST_SETTINGS,
-			"enable_splits": 1,
-			"route_business_category": "media_and_entertainment",
-			"route_business_subcategory": "ticketing",
-		},
-	)
+	return configure_gateway(name, SETTINGS, {**RAZORPAY_TEST_SETTINGS, "enable_splits": 1})
 
 
 def configure_split_test_gateway(name: str = SPLIT_TEST_GATEWAY) -> str:

@@ -25,8 +25,6 @@ from bwh_payments.services.razorpay.live import LiveRazorpayClient
 from bwh_payments.services.razorpay.stub import StubRazorpayClient
 from bwh_payments.tests.test_splits import ACCOUNT_DETAILS
 
-SETTINGS = "Razorpay Gateway Settings"
-
 
 class RouteTestCase(IntegrationTestCase):
 	"""Razorpay with Route on. Commits are no-ops, so each class rolls back whole."""
@@ -111,13 +109,6 @@ class TestRouteCheckout(RouteTestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "no split under 1"):
 			self.make_request(amount=1, shares=(0.9,))
 		self.assertEqual(StubRazorpayClient.created_links, [])
-
-	def test_the_switch_needs_a_business_category(self):
-		settings = frappe.get_single(SETTINGS)
-		settings.route_business_subcategory = None
-
-		with self.assertRaises(frappe.ValidationError):
-			settings.save()
 
 
 class TestRouteLifecycle(RouteTestCase):
@@ -461,6 +452,16 @@ class TestRouteOnboarding(RouteTestCase):
 			},
 		)
 
+	def test_a_submit_needs_the_payees_business_category(self):
+		for field in ("business_category", "business_subcategory"):
+			with (
+				self.subTest(field),
+				self.assertRaisesRegex(frappe.ValidationError, "Business Category"),
+			):
+				self.submit(**{field: None})
+
+		self.assertEqual(self.get_steps(), [])
+
 	def test_a_persons_pan_goes_on_the_stakeholder(self):
 		self.submit(business_type="individual", pan="ABCPE1234F")
 
@@ -486,11 +487,19 @@ class TestRouteOnboarding(RouteTestCase):
 		self.submit()
 		StubRazorpayClient.onboarding_calls.clear()
 
-		self.submit(legal_name="Asha Events Foundation", ifsc_code="ICIC0000001")
+		self.submit(
+			legal_name="Asha Events Foundation",
+			ifsc_code="ICIC0000001",
+			business_category="not_for_profit",
+			business_subcategory="charity",
+		)
 
 		self.assertEqual(self.get_steps(), ["update_account", "update_stakeholder", "update_route_product"])
 		update = self.get_payload("update_account")
 		self.assertEqual(update["legal_business_name"], "Asha Events Foundation")
+		self.assertEqual(
+			(update["profile"]["category"], update["profile"]["subcategory"]), ("not_for_profit", "charity")
+		)
 		self.assertFalse({"email", "business_type", "type"} & set(update))
 		self.assertEqual(self.get_payload("update_route_product")["ifsc_code"], "ICIC0000001")
 

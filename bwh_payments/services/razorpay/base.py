@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from typing import Any
 
 from pydantic import Field
 
@@ -68,6 +69,18 @@ class RazorpayProduct(GatewayModel):
 	id: str
 	activation_status: str | None = None
 	requirements: list[dict] | None = Field(default_factory=list)
+	# Holds the bank account, and is a list when empty. Any: a parse error would repeat the account number.
+	active_configuration: Any = Field(default=None, repr=False)
+
+
+class RazorpayAccount(GatewayModel):
+	"""A linked account's own details, as GET /accounts/{id} returns them."""
+
+	id: str
+	legal_business_name: str | None = None
+	contact_name: str | None = None
+	email: str | None = None
+	phone: str | None = None
 
 
 class BaseRazorpayClient(ABC):
@@ -124,6 +137,9 @@ class BaseRazorpayClient(ABC):
 
 	@abstractmethod
 	def update_account(self, account_id: str, payload: dict) -> None: ...
+
+	@abstractmethod
+	def get_account(self, account_id: str) -> RazorpayAccount: ...
 
 	@abstractmethod
 	def create_stakeholder(self, account_id: str, payload: dict) -> RazorpayEntity: ...

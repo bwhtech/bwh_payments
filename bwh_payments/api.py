@@ -4,7 +4,13 @@ import frappe
 import pydantic
 from frappe import _
 
-from bwh_payments.base_class import GatewayInfo, GatewayOption, LinkedAccountDetails
+from bwh_payments.base_class import (
+	ONBOARDING_INCOMPLETE,
+	GatewayInfo,
+	GatewayOption,
+	LinkedAccountDetails,
+	LinkedAccountSummary,
+)
 from bwh_payments.bwh_payments.doctype.gateway_payment_request.gateway_payment_request import (
 	GatewayPaymentRequest,
 	SplitAlreadySettledError,
@@ -23,6 +29,7 @@ from bwh_payments.bwh_payments.utils import (
 from bwh_payments.currency import from_minor_units, to_minor_units, validate_transaction_currency
 
 __all__ = [
+	"ONBOARDING_INCOMPLETE",
 	"GatewayInfo",
 	"GatewayOption",
 	"SplitAlreadySettledError",
@@ -32,6 +39,7 @@ __all__ = [
 	"get_gateway_options",
 	"get_gateways",
 	"get_linked_account",
+	"get_linked_account_summary",
 	"get_payment_gateways",
 	"get_split_gateways",
 	"record_external_payment",
@@ -121,7 +129,12 @@ def get_gateway_options(currency: str | None = None) -> list[GatewayOption]:
 			continue
 		options.append(
 			GatewayOption(
-				name=gateway, title=gateway, logo=settings.logo, logo_dark=settings.logo_dark or settings.logo
+				name=gateway,
+				title=gateway,
+				logo=settings.logo,
+				logo_dark=settings.logo_dark or settings.logo,
+				terms_url=settings.terms_url,
+				privacy_url=settings.privacy_url,
 			)
 		)
 	return options
@@ -259,7 +272,9 @@ def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, deta
 	with fresh_named_lock(f"bwh_linked_account:{gateway}:{ref_doctype}:{ref_docname}"):
 		if name := get_linked_account(gateway, ref_doctype, ref_docname):
 			account = frappe.get_doc("Gateway Linked Account", name)
+			onboarded = account.gateway_status != ONBOARDING_INCOMPLETE
 		else:
+			onboarded = False
 			account = frappe.get_doc(
 				{
 					"doctype": "Gateway Linked Account",
@@ -271,7 +286,17 @@ def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, deta
 			# Committed before the gateway call, so the ids each onboarding step returns have a row to land on.
 			frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
-		get_gateway_settings(gateway).submit_linked_account(account, details)
+		try:
+			get_gateway_settings(gateway).submit_linked_account(account, details)
+		except Exception:
+			# An account that onboarded before keeps its status: only this change to it failed.
+			if not onboarded:
+				account.db_set("gateway_status", ONBOARDING_INCOMPLETE)
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit
+			raise
+		if not onboarded:
+			# A gateway with no status text of its own would leave the mark in place.
+			account.db_set("gateway_status", None)
 	account.reload()
 	account.update_from_gateway()
 	return account
@@ -281,3 +306,9 @@ def sync_linked_account(linked_account: str):
 	account = frappe.get_doc("Gateway Linked Account", linked_account)
 	account.update_from_gateway()
 	return account
+
+
+def get_linked_account_summary(linked_account: str) -> LinkedAccountSummary | None:
+	"""What the gateway holds about the payee. Read each time, never stored here."""
+	account = frappe.get_doc("Gateway Linked Account", linked_account)
+	return get_gateway_settings(account.gateway).get_linked_account_summary(account)

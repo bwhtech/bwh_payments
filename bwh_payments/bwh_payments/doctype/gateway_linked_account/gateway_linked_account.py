@@ -7,7 +7,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
-from bwh_payments.base_class import LinkedAccountState
+from bwh_payments.base_class import ONBOARDING_INCOMPLETE, LinkedAccountState
 from bwh_payments.bwh_payments.utils import get_gateway_settings
 
 
@@ -62,6 +62,9 @@ class GatewayLinkedAccount(Document):
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 	def update_from_gateway(self):
+		# The gateway may hold half of it, which reads as in review. Only a full submission clears the mark.
+		if self.gateway_status == ONBOARDING_INCOMPLETE:
+			return
 		state = get_gateway_settings(self.gateway).get_linked_account_state(self)
 		if state is None:
 			return

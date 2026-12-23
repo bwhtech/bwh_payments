@@ -9,6 +9,7 @@ from frappe import _
 from bwh_payments.services import GatewayRefusedError, GatewayUnavailableError
 from bwh_payments.services.razorpay.base import (
 	BaseRazorpayClient,
+	RazorpayAccount,
 	RazorpayEntity,
 	RazorpayOrder,
 	RazorpayPayment,
@@ -286,6 +287,9 @@ class StubRazorpayClient(BaseRazorpayClient):
 
 	def update_account(self, account_id: str, payload: dict) -> None:
 		self.onboard("update_account", payload)
+
+	def get_account(self, account_id: str) -> RazorpayAccount:
+		return RazorpayAccount(id=account_id)
 
 	def create_stakeholder(self, account_id: str, payload: dict) -> RazorpayEntity:
 		self.onboard("create_stakeholder", payload)

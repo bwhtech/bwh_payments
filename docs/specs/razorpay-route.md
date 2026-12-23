@@ -29,9 +29,8 @@ the refund allocation. Route is a second implementation of `split_currencies`, `
 
 ## Settings
 
-`Razorpay Gateway Settings` gets `enable_splits`, `route_business_category` and `route_business_subcategory`.
-The category pair is required when splits are on, because Razorpay needs it for every linked account. Splits
-are off by default, so an existing site sends the same payloads as before.
+`Razorpay Gateway Settings` gets `enable_splits`. Splits are off by default, so an existing site sends the same
+payloads as before.
 
 ## Checkout
 
@@ -95,6 +94,11 @@ A refund after the release is refused, as on PayU.
 | 3 | `POST /v2/accounts/:id/products` (`route`) | skipped |
 | 4 | `PATCH /v2/accounts/:id/products/:id` (bank account) | sent again |
 
+- Razorpay needs a business category and subcategory for every linked account. They describe the payee's own
+  business, so the payee gives them (`business_category`, `business_subcategory`) and there is no default. A
+  submit without them is refused before any call. The valid pairs are in
+  [Razorpay's list](https://razorpay.com/docs/payments/route/integration-guide#business-category). PayU ignores
+  both and keeps its own category setting.
 - `reference_id` is not sent. Razorpay refuses it unless `route_code_support` is on for the merchant.
 - Each id is committed when it arrives, so a stopped onboarding continues where it stopped.
 - A PAN with `P` as its 4th character is a person's and goes on the stakeholder. Any other is the business's

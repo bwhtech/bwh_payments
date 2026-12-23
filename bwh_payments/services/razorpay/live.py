@@ -16,6 +16,7 @@ from requests import RequestException
 from bwh_payments.services import GatewayModel, GatewayRefusedError, GatewayUnavailableError
 from bwh_payments.services.razorpay.base import (
 	BaseRazorpayClient,
+	RazorpayAccount,
 	RazorpayEntity,
 	RazorpayOrder,
 	RazorpayPayment,
@@ -94,6 +95,9 @@ class LiveRazorpayClient(BaseRazorpayClient):
 
 	def update_account(self, account_id: str, payload: dict) -> None:
 		self.onboard("PATCH", f"/{account_id}", payload)
+
+	def get_account(self, account_id: str) -> RazorpayAccount:
+		return read_onboarding_answer(RazorpayAccount, self.onboard("GET", f"/{account_id}"))
 
 	def create_stakeholder(self, account_id: str, payload: dict) -> RazorpayEntity:
 		return read_onboarding_answer(

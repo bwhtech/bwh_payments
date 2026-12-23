@@ -15,6 +15,7 @@ from bwh_payments.base_class import (
 	EmbeddedCheckout,
 	LinkedAccountDetails,
 	LinkedAccountState,
+	LinkedAccountSummary,
 	PaymentGatewayBase,
 	RefundResult,
 	SplitTransfer,
@@ -27,6 +28,7 @@ from bwh_payments.services.razorpay.base import (
 	BaseRazorpayClient,
 	RazorpayPayment,
 	RazorpayPaymentDetails,
+	RazorpayProduct,
 	RazorpayRefund,
 	RazorpayTransfer,
 )
@@ -92,6 +94,8 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 	logo_dark = "/assets/bwh_payments/images/gateways/razorpay-dark.svg"
 	description = "Cards, UPI, netbanking and wallets. India."
 	docs_url = "https://dashboard.razorpay.com/app/website-app-settings/webhooks"
+	terms_url = "https://razorpay.com/terms/"
+	privacy_url = "https://razorpay.com/privacy-policy/"
 	supports_embedded_checkout = True
 	idempotent_refunds = True
 	minimum_split_amount = ROUTE_MINIMUM_AMOUNT
@@ -111,19 +115,12 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 		failure_url: DF.Data | None
 		key_id: DF.Data
 		key_secret: DF.Password
-		route_business_category: DF.Data | None
-		route_business_subcategory: DF.Data | None
 		send_razorpay_notifications: DF.Check
 		success_url: DF.Data | None
 		test_mode: DF.Check
 		treat_authorised_as_paid: DF.Check
 		webhook_secret: DF.Password | None
 	# end: auto-generated types
-
-	def validate(self):
-		# `mandatory_depends_on` only runs in the browser.
-		if self.enable_splits and not (self.route_business_category and self.route_business_subcategory):
-			frappe.throw(_("Splits need a Business Category and a Business Subcategory"))
 
 	def get_gateway_name(self) -> str:
 		return "Razorpay"
@@ -484,8 +481,10 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 			frappe.throw(
 				_("{0} was linked by hand on Razorpay and cannot be onboarded here").format(account.name)
 			)
+		if not (details.business_category and details.business_subcategory):
+			frappe.throw(_("Razorpay needs a Business Category and a Business Subcategory"))
 		client = self.get_client()
-		profile = self.build_linked_account(details)
+		profile = build_linked_account(details)
 		if "account_id" not in reference:
 			reference["account_id"] = client.create_account(
 				{
@@ -522,34 +521,6 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 			},
 		)
 
-	def build_linked_account(self, details: LinkedAccountDetails) -> dict:
-		address = details.address
-		registered = {
-			"street1": address.line1,
-			"city": address.city,
-			"state": address.state,
-			"postal_code": address.postal_code,
-			"country": address.country,
-		}
-		if address.line2:
-			registered["street2"] = address.line2
-		legal_info = {} if is_personal_pan(details.pan) else {"pan": details.pan}
-		if details.gstin:
-			legal_info["gst"] = details.gstin
-		linked_account = {
-			"phone": details.phone,
-			"legal_business_name": details.legal_name,
-			"contact_name": details.contact_name,
-			"profile": {
-				"category": self.route_business_category,
-				"subcategory": self.route_business_subcategory,
-				"addresses": {"registered": registered},
-			},
-		}
-		if legal_info:
-			linked_account["legal_info"] = legal_info
-		return linked_account
-
 	def get_linked_account_state(self, account) -> LinkedAccountState | None:
 		reference = frappe.parse_json(account.gateway_reference or "{}")
 		# Linked by hand, or an onboarding that stopped early: there is no product to ask about.
@@ -570,6 +541,21 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 			gateway_status=gateway_status,
 			account_id=reference["account_id"],
 			requirements=product.requirements or [],
+		)
+
+	def get_linked_account_summary(self, account) -> LinkedAccountSummary | None:
+		reference = frappe.parse_json(account.gateway_reference or "{}")
+		if "product_id" not in reference:
+			return None
+		client = self.get_client()
+		payee = client.get_account(reference["account_id"])
+		product = client.get_route_product(reference["account_id"], reference["product_id"])
+		return LinkedAccountSummary(
+			legal_name=payee.legal_business_name,
+			contact_name=payee.contact_name,
+			email=payee.email,
+			phone=payee.phone,
+			**summarise_bank_account(product),
 		)
 
 
@@ -593,6 +579,46 @@ def is_transferred(transfer: RazorpayTransfer) -> bool:
 
 def is_personal_pan(pan: str) -> bool:
 	return pan[3:4].upper() == PERSONAL_PAN_TYPE
+
+
+def build_linked_account(details: LinkedAccountDetails) -> dict:
+	address = details.address
+	registered = {
+		"street1": address.line1,
+		"city": address.city,
+		"state": address.state,
+		"postal_code": address.postal_code,
+		"country": address.country,
+	}
+	if address.line2:
+		registered["street2"] = address.line2
+	legal_info = {} if is_personal_pan(details.pan) else {"pan": details.pan}
+	if details.gstin:
+		legal_info["gst"] = details.gstin
+	linked_account = {
+		"phone": details.phone,
+		"legal_business_name": details.legal_name,
+		"contact_name": details.contact_name,
+		"profile": {
+			"category": details.business_category,
+			"subcategory": details.business_subcategory,
+			"addresses": {"registered": registered},
+		},
+	}
+	if legal_info:
+		linked_account["legal_info"] = legal_info
+	return linked_account
+
+
+def summarise_bank_account(product: RazorpayProduct) -> dict:
+	"""Apart from the caller, so no traceback of its variables holds the whole account number."""
+	configuration = product.active_configuration
+	bank = (configuration.get("settlements") if isinstance(configuration, dict) else None) or {}
+	return {
+		"beneficiary_name": bank.get("beneficiary_name"),
+		"ifsc_code": bank.get("ifsc_code"),
+		"bank_account_last4": str(bank.get("account_number") or "")[-4:] or None,
+	}
 
 
 def build_stakeholder(details: LinkedAccountDetails) -> dict:
