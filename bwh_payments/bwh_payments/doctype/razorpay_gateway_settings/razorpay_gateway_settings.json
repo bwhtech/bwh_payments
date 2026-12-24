@@ -17,6 +17,8 @@
   "key_secret",
   "section_break_webhook",
   "webhook_secret",
+  "section_break_splits",
+  "enable_splits",
   "section_break_urls",
   "success_url",
   "column_break_urls",
@@ -99,6 +101,18 @@
    "label": "Webhook Secret"
   },
   {
+   "fieldname": "section_break_splits",
+   "fieldtype": "Section Break",
+   "label": "Split Settlements"
+  },
+  {
+   "default": "0",
+   "description": "Pays a share of each payment to a linked account through Razorpay Route. Needs Route turned on for your Razorpay account. What you keep of a payment must cover Razorpay's payment and transfer fees, or the transfer fails.",
+   "fieldname": "enable_splits",
+   "fieldtype": "Check",
+   "label": "Enable Splits (Route)"
+  },
+  {
    "fieldname": "section_break_urls",
    "fieldtype": "Section Break",
    "label": "Redirect URLs"
@@ -136,7 +150,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-08-20 09:09:56.149405",
+ "modified": "2026-12-23 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "BWH Payments",
  "name": "Razorpay Gateway Settings",

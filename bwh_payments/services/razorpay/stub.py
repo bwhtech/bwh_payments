@@ -6,14 +6,18 @@ from typing import ClassVar
 import frappe
 from frappe import _
 
-from bwh_payments.services import GatewayUnavailableError
+from bwh_payments.services import GatewayRefusedError, GatewayUnavailableError
 from bwh_payments.services.razorpay.base import (
 	BaseRazorpayClient,
+	RazorpayAccount,
+	RazorpayEntity,
 	RazorpayOrder,
 	RazorpayPayment,
 	RazorpayPaymentDetails,
 	RazorpayPaymentLink,
+	RazorpayProduct,
 	RazorpayRefund,
+	RazorpayTransfer,
 )
 
 
@@ -35,6 +39,18 @@ class StubRazorpayClient(BaseRazorpayClient):
 	next_refund_status: ClassVar[str] = "processed"
 	# Razorpay makes the next refund, but its answer never arrives.
 	lose_next_refund_answer: ClassVar[bool] = False
+	# The order behind a payment link.
+	link_orders: ClassVar[dict[str, str]] = {}
+	# By order id.
+	transfers: ClassVar[dict[str, list[RazorpayTransfer]]] = {}
+	next_transfer_status: ClassVar[str] = "processed"
+	created_reversals: ClassVar[list[dict]] = []
+	released_transfers: ClassVar[list[str]] = []
+	# Onboarding calls in order, as (step, payload).
+	onboarding_calls: ClassVar[list[tuple[str, dict]]] = []
+	products: ClassVar[dict[str, RazorpayProduct]] = {}
+	# The next call to one of these methods fails with this error.
+	failures: ClassVar[dict[str, Exception]] = {}
 
 	@classmethod
 	def reset(cls):
@@ -50,6 +66,55 @@ class StubRazorpayClient(BaseRazorpayClient):
 		cls.refund_keys = {}
 		cls.next_refund_status = "processed"
 		cls.lose_next_refund_answer = False
+		cls.link_orders = {}
+		cls.transfers = {}
+		cls.next_transfer_status = "processed"
+		cls.created_reversals = []
+		cls.released_transfers = []
+		cls.onboarding_calls = []
+		cls.products = {}
+		cls.failures = {}
+
+	@classmethod
+	def refuse_next(cls, method: str, reason: str = "Something is wrong"):
+		"""Razorpay answers no to the next call of this client method, and does nothing."""
+		cls.failures[method] = GatewayRefusedError(f"Razorpay rejected the request: {reason}")
+
+	@classmethod
+	def drop_next(cls, method: str):
+		"""The next call of this client method never reaches Razorpay."""
+		cls.failures[method] = GatewayUnavailableError("Razorpay could not be reached")
+
+	@classmethod
+	def raise_failure(cls, method: str):
+		if failure := cls.failures.pop(method, None):
+			raise failure
+
+	@classmethod
+	def set_activation(cls, product_id: str, status: str, requirements: list[dict] | None = None):
+		cls.products[product_id] = RazorpayProduct(
+			id=product_id, activation_status=status, requirements=requirements
+		)
+
+	@classmethod
+	def add_transfers(cls, order_id: str, transfers: list[dict]):
+		cls.transfers[order_id] = [
+			RazorpayTransfer(
+				id=f"trf_{frappe.generate_hash(length=12)}",
+				status="created",
+				recipient=transfer["account"],
+				on_hold=transfer.get("on_hold"),
+			)
+			for transfer in transfers
+		]
+
+	@classmethod
+	def get_transfer(cls, transfer_id: str) -> RazorpayTransfer:
+		for transfers in cls.transfers.values():
+			for transfer in transfers:
+				if transfer.id == transfer_id:
+					return transfer
+		raise GatewayRefusedError("Razorpay rejected the request: transfer_id is not a valid id")
 
 	@classmethod
 	def set_refund_status(cls, refund_id: str, status: str):
@@ -91,6 +156,7 @@ class StubRazorpayClient(BaseRazorpayClient):
 			"id": payment_id,
 			"status": status,
 			"amount": cls.session_amounts.get(session_id),
+			"order_id": cls.link_orders.get(session_id, session_id),
 		}
 		return payment_id
 
@@ -114,14 +180,19 @@ class StubRazorpayClient(BaseRazorpayClient):
 
 	@classmethod
 	def pay(cls, session_id: str, response: dict | None = None) -> str:
-		"""Capture a payment and close the link or order."""
+		"""Capture a payment and close the link or order. Its transfers are then made."""
 		cls.set_status(session_id, "paid")
+		for transfer in cls.transfers.get(cls.link_orders.get(session_id, session_id), []):
+			transfer.status = cls.next_transfer_status
 		return cls.add_payment(session_id, "captured", response)
 
 	def create_payment_link(self, payload: dict) -> RazorpayPaymentLink:
 		self.created_links.append(payload)
 		link_id = self.add_link()
 		self.session_amounts[link_id] = payload.get("amount")
+		self.link_orders[link_id] = f"order_{frappe.generate_hash(length=12)}"
+		order = (payload.get("options") or {}).get("order") or {}
+		self.add_transfers(self.link_orders[link_id], order.get("transfers") or [])
 		return self.get_payment_link(link_id)
 
 	def get_payment_link(self, link_id: str) -> RazorpayPaymentLink:
@@ -142,7 +213,9 @@ class StubRazorpayClient(BaseRazorpayClient):
 
 	def create_order(self, payload: dict) -> RazorpayOrder:
 		self.created_orders.append(payload)
-		return self.get_order(self.add_order(payload["amount"], payload["currency"]))
+		order_id = self.add_order(payload["amount"], payload["currency"])
+		self.add_transfers(order_id, payload.get("transfers") or [])
+		return self.get_order(order_id)
 
 	def get_order(self, order_id: str) -> RazorpayOrder:
 		if order_id not in self.orders:
@@ -162,6 +235,7 @@ class StubRazorpayClient(BaseRazorpayClient):
 		self, payment_id: str, amount: int, idempotency_key: str | None = None
 	) -> RazorpayRefund:
 		"""A key Razorpay has seen returns the refund it made then."""
+		self.raise_failure("create_refund")
 		if idempotency_key in self.refund_keys:
 			return self.get_refund(self.refund_keys[idempotency_key])
 
@@ -182,6 +256,59 @@ class StubRazorpayClient(BaseRazorpayClient):
 		if refund_id not in self.refunds:
 			frappe.throw(_("Razorpay rejected the request: {0}").format("refund not found"))
 		return self.refunds[refund_id].model_copy()
+
+	def get_order_transfers(self, order_id: str) -> list[RazorpayTransfer]:
+		return [transfer.model_copy() for transfer in self.transfers.get(order_id, [])]
+
+	def release_transfer(self, transfer_id: str) -> RazorpayTransfer:
+		self.raise_failure("release_transfer")
+		transfer = self.get_transfer(transfer_id)
+		transfer.on_hold = False
+		transfer.settlement_status = "pending"
+		self.released_transfers.append(transfer_id)
+		return transfer.model_copy()
+
+	def reverse_transfer(self, transfer_id: str, amount: int) -> None:
+		self.raise_failure("reverse_transfer")
+		if amount < 100:
+			raise GatewayRefusedError("Razorpay rejected the request: The amount must be at least INR 1.00")
+		transfer = self.get_transfer(transfer_id)
+		transfer.amount_reversed += amount
+		transfer.status = "partially_reversed"
+		self.created_reversals.append({"transfer_id": transfer_id, "amount": amount})
+
+	def onboard(self, step: str, payload: dict):
+		self.raise_failure(step)
+		self.onboarding_calls.append((step, payload))
+
+	def create_account(self, payload: dict) -> RazorpayEntity:
+		self.onboard("create_account", payload)
+		return RazorpayEntity(id=f"acc_{frappe.generate_hash(length=12)}")
+
+	def update_account(self, account_id: str, payload: dict) -> None:
+		self.onboard("update_account", payload)
+
+	def get_account(self, account_id: str) -> RazorpayAccount:
+		return RazorpayAccount(id=account_id)
+
+	def create_stakeholder(self, account_id: str, payload: dict) -> RazorpayEntity:
+		self.onboard("create_stakeholder", payload)
+		return RazorpayEntity(id=f"sth_{frappe.generate_hash(length=12)}")
+
+	def update_stakeholder(self, account_id: str, stakeholder_id: str, payload: dict) -> None:
+		self.onboard("update_stakeholder", payload)
+
+	def request_route_product(self, account_id: str) -> RazorpayProduct:
+		self.onboard("request_route_product", {})
+		product_id = f"acc_prd_{frappe.generate_hash(length=12)}"
+		self.set_activation(product_id, "requested")
+		return self.products[product_id]
+
+	def update_route_product(self, account_id: str, product_id: str, settlements: dict) -> None:
+		self.onboard("update_route_product", settlements)
+
+	def get_route_product(self, account_id: str, product_id: str) -> RazorpayProduct:
+		return self.products[product_id].model_copy()
 
 
 def sign_payload(payload: bytes, secret: str) -> str:

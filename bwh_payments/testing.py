@@ -36,6 +36,7 @@ TEST_GATEWAY = "Test Gateway"
 SETTINGS = "Razorpay Gateway Settings"
 SPLIT_TEST_GATEWAY = "Test Split Gateway"
 SPLIT_SETTINGS = "PayU Gateway Settings"
+ROUTE_TEST_GATEWAY = "Test Route Gateway"
 PAYU_REFUND_STATUSES = {"Processed": "SUCCESS", "Failed": "failure"}
 WEBHOOK_SECRET = "bwh_payments_test_webhook_secret"
 REFUND_STATUSES = {"Pending": "pending", "Processed": "processed", "Failed": "failed"}
@@ -57,22 +58,29 @@ def reset():
 	StubPayUClient.reset()
 
 
+RAZORPAY_TEST_SETTINGS = {
+	"key_id": "rzp_test_bwh_payments",
+	"key_secret": "rzp_test_bwh_payments_secret",
+	"webhook_secret": WEBHOOK_SECRET,
+	"currency": "INR",
+	"success_url": "/",
+}
+
+
 def configure_test_gateway(name: str = TEST_GATEWAY) -> str:
 	"""An enabled Payment Gateway Profile on the in-memory gateway. Returns its name.
 
 	The site's own Razorpay settings come back when the test process exits.
 	"""
-	return configure_gateway(
-		name,
-		SETTINGS,
-		{
-			"key_id": "rzp_test_bwh_payments",
-			"key_secret": "rzp_test_bwh_payments_secret",
-			"webhook_secret": WEBHOOK_SECRET,
-			"currency": "INR",
-			"success_url": "/",
-		},
-	)
+	return configure_gateway(name, SETTINGS, {**RAZORPAY_TEST_SETTINGS, "enable_splits": 0})
+
+
+def configure_route_test_gateway(name: str = ROUTE_TEST_GATEWAY) -> str:
+	"""An enabled Payment Gateway Profile on the in-memory gateway, splitting INR payments with Razorpay Route.
+
+	It shares its settings with `configure_test_gateway`, so the last one called decides whether both split.
+	"""
+	return configure_gateway(name, SETTINGS, {**RAZORPAY_TEST_SETTINGS, "enable_splits": 1})
 
 
 def configure_split_test_gateway(name: str = SPLIT_TEST_GATEWAY) -> str:
@@ -252,8 +260,8 @@ def pay(payment_request: str, payment_method: str = "upi"):
 	"""The shopper pays with `payment_method` (a PAYMENT_METHOD_RESPONSES key), and the payment is
 	confirmed as it would be on their return.
 
-	On the split gateway its splits are then confirmed, as the job queued on payment would. That gateway
-	does not report a payment method.
+	Its splits are then confirmed, as the job queued on payment would. `configure_split_test_gateway`'s
+	gateway does not report a payment method.
 	"""
 	doc = frappe.get_doc("Gateway Payment Request", payment_request)
 	if is_split_gateway(doc.gateway):

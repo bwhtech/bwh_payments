@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bwh_payments.splits import SplitRefund
 
+# `gateway_status` of an account whose first onboarding failed: the gateway has nothing to review yet.
+ONBOARDING_INCOMPLETE = "onboarding_incomplete"
+# `gateway_status` of an account the gateway approved but cannot pay yet, so its status is still Pending.
+COOLING_PERIOD = "cooling_period"
+
 
 class GatewayResult(BaseModel):
 	# Rejecting a numeric refund id after money moved would leave the refund unrecorded.
@@ -68,6 +73,8 @@ class GatewayOption(BaseModel):
 	title: str
 	logo: str | None = None
 	logo_dark: str | None = None
+	terms_url: str | None = None
+	privacy_url: str | None = None
 
 
 class GatewayInfo(BaseModel):
@@ -89,6 +96,8 @@ class SplitTransfer(GatewayResult):
 	split: str
 	status: Literal["Pending", "Held", "Settled", "Failed"]
 	gateway_status: str | None = None
+	# The gateway's own id for the transfer, when it assigns one.
+	transfer_id: str | None = None
 
 
 class BusinessType(StrEnum):
@@ -114,11 +123,15 @@ class Address(BaseModel):
 
 
 class LinkedAccountDetails(BaseModel):
-	"""Payee onboarding payload. Passed to the gateway, never stored or logged."""
+	"""Payee onboarding payload. Passed to the gateway and never logged. Only `bank_name` and the last four
+	digits of the bank account are stored."""
 
 	model_config = ConfigDict(extra="forbid")
 
 	business_type: BusinessType
+	# What the payee does, as the gateway names it. Only a gateway that asks the payee for it needs the pair.
+	business_category: str | None = None
+	business_subcategory: str | None = None
 	legal_name: str
 	contact_name: str
 	email: str
@@ -129,6 +142,8 @@ class LinkedAccountDetails(BaseModel):
 	bank_account_number: str
 	ifsc_code: str
 	beneficiary_name: str
+	# For display only. No gateway is sent it.
+	bank_name: str | None = None
 	terms_accepted: Literal[True]
 
 
@@ -140,6 +155,19 @@ class LinkedAccountState(GatewayResult):
 	requirements: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class LinkedAccountSummary(GatewayResult):
+	"""What the gateway holds about a payee, for the payee to check. Fields it does not return stay None."""
+
+	legal_name: str | None = None
+	contact_name: str | None = None
+	email: str | None = None
+	phone: str | None = None
+	beneficiary_name: str | None = None
+	ifsc_code: str | None = None
+	# Never the whole number.
+	bank_account_last4: str | None = None
+
+
 class PaymentGatewayBase(ABC):
 	"""Contract for every `<Gateway> Gateway Settings` Single. Amounts are in major units (12.34)."""
 
@@ -148,6 +176,9 @@ class PaymentGatewayBase(ABC):
 	# One line for a merchant choosing a gateway, and where they find its credentials.
 	description: str | None = None
 	docs_url: str | None = None
+	# What a payee accepts when they onboard on the gateway.
+	terms_url: str | None = None
+	privacy_url: str | None = None
 	# The checkout link stays payable after the shopper leaves it, so a caller can send them back to it.
 	reusable_checkout: bool = False
 	# The gateway can check out inside the caller's page: see `create_embedded_session`.
@@ -156,6 +187,8 @@ class PaymentGatewayBase(ABC):
 	# (the settled payment's id, when known). Only `GatewayRefusedError` fails such a refund:
 	# any other error may come after the gateway made it, so the refund stays Pending and is sent again.
 	idempotent_refunds: bool = False
+	# The smallest split the gateway accepts, in major units.
+	minimum_split_amount: float = 0
 
 	@abstractmethod
 	def create_session(
@@ -169,7 +202,9 @@ class PaymentGatewayBase(ABC):
 	) -> CheckoutSession:
 		"""With `return_url`, every way back from the checkout (paid, failed, cancelled) goes there.
 
-		Every gateway accepts `description`, and shows it at the checkout if it can.
+		Every gateway accepts `description`, and shows it at the checkout if it can. The request's Gateway
+		Payment Split rows come as a `splits` keyword, passed only for a request with splits, so only a
+		gateway with split support must accept it.
 		"""
 
 	@abstractmethod
@@ -201,7 +236,7 @@ class PaymentGatewayBase(ABC):
 		customer: dict | None = None,
 		description: str | None = None,
 	) -> EmbeddedCheckout:
-		"""Only called when `supports_embedded_checkout` is set."""
+		"""Only called when `supports_embedded_checkout` is set. Gets `splits` as `create_session` does."""
 		raise NotImplementedError
 
 	def verify_embedded_payment(self, session_id: str, payload: dict) -> str:
@@ -255,6 +290,10 @@ class PaymentGatewayBase(ABC):
 
 	def get_linked_account_state(self, account) -> LinkedAccountState | None:
 		"""The payee's onboarding state, or None when the gateway cannot say, so the status stays."""
+		return None
+
+	def get_linked_account_summary(self, account) -> LinkedAccountSummary | None:
+		"""The payee's details read back from the gateway, or None when it does not return them."""
 		return None
 
 	def get_gateway_name(self) -> str:

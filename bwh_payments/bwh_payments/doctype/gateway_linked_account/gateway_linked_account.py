@@ -7,7 +7,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
-from bwh_payments.base_class import LinkedAccountState
+from bwh_payments.base_class import ONBOARDING_INCOMPLETE, LinkedAccountState
 from bwh_payments.bwh_payments.utils import get_gateway_settings
 
 
@@ -21,6 +21,8 @@ class GatewayLinkedAccount(Document):
 		from frappe.types import DF
 
 		account_id: DF.Data | None
+		bank_account_last4: DF.Data | None
+		bank_name: DF.Data | None
 		gateway: DF.Link
 		gateway_reference: DF.JSON | None
 		gateway_status: DF.Data | None
@@ -56,7 +58,21 @@ class GatewayLinkedAccount(Document):
 				)
 			)
 
+	def save_gateway_reference(self, reference: dict):
+		"""Committed at once: an id the gateway assigned must survive a later onboarding step that fails."""
+		self.db_set("gateway_reference", json.dumps(reference))
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+
+	def save_bank_account(self, bank_name: str | None, account_number: str):
+		"""Enough for the payee to know the account by. Committed at once: the gateway already pays into
+		it, so a status check that fails next must not bring the old one back."""
+		self.db_set({"bank_name": bank_name, "bank_account_last4": account_number[-4:]})
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+
 	def update_from_gateway(self):
+		# The gateway may hold half of it, which reads as in review. Only a full submission clears the mark.
+		if self.gateway_status == ONBOARDING_INCOMPLETE:
+			return
 		state = get_gateway_settings(self.gateway).get_linked_account_state(self)
 		if state is None:
 			return

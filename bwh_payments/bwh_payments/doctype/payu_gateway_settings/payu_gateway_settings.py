@@ -135,8 +135,10 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		customer: dict | None = None,
 		return_url: str | None = None,
 		description: str | None = None,
+		splits: list | None = None,
 	) -> CheckoutSession:
-		"""PayU checkout is a form the browser posts, so no PayU call is made until `start_checkout`."""
+		"""PayU checkout is a form the browser posts, so no PayU call is made until `start_checkout`. The form
+		carries the splits."""
 		validate_transaction_currency(currency)
 		if not supports_currency(self, currency):
 			frappe.throw(_("PayU takes payments only in INR"))
@@ -241,7 +243,7 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		if "uuid" not in reference:
 			child = client.create_child_merchant(self.build_child_merchant(details))
 			reference.update(uuid=child.uuid, mid=child.mid)
-			save_gateway_reference(account, reference)
+			account.save_gateway_reference(reference)
 		client.update_child_bank(
 			reference["uuid"],
 			{
@@ -410,11 +412,6 @@ class PayUGatewaySettings(Document, PaymentGatewayBase):
 		)
 		# Accepted means queued; the refund webhook or a sync settles it.
 		return RefundResult(refund_id=refund.request_id, status="pending", amount=amount)
-
-
-def save_gateway_reference(account, reference: dict):
-	account.db_set("gateway_reference", json.dumps(reference))
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 
 def read_status(status: str | None) -> str:

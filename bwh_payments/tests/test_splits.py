@@ -89,6 +89,8 @@ class GatewayWithoutSplits(PaymentGatewayBase):
 
 ACCOUNT_DETAILS = {
 	"business_type": "trust",
+	"business_category": "media_and_entertainment",
+	"business_subcategory": "ticketing",
 	"legal_name": "Asha Events Trust",
 	"contact_name": "Asha",
 	"email": "asha@example.com",
