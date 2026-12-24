@@ -5,6 +5,7 @@ import pydantic
 from frappe import _
 
 from bwh_payments.base_class import (
+	COOLING_PERIOD,
 	ONBOARDING_INCOMPLETE,
 	GatewayInfo,
 	GatewayOption,
@@ -29,6 +30,7 @@ from bwh_payments.bwh_payments.utils import (
 from bwh_payments.currency import from_minor_units, to_minor_units, validate_transaction_currency
 
 __all__ = [
+	"COOLING_PERIOD",
 	"ONBOARDING_INCOMPLETE",
 	"GatewayInfo",
 	"GatewayOption",
@@ -257,7 +259,8 @@ def get_linked_account(gateway: str, ref_doctype: str, ref_docname: str) -> str 
 def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, details: dict):
 	"""Onboard the payee on `gateway`, or resume an onboarding that stopped, and return its account.
 
-	`details` (`LinkedAccountDetails`) go to the gateway only: they are never stored or logged.
+	`details` (`LinkedAccountDetails`) go to the gateway. The account keeps the bank's name and the last
+	four digits of its number; nothing else is stored, and nothing is logged.
 	"""
 	invalid = []
 	try:
@@ -297,6 +300,7 @@ def submit_linked_account(gateway: str, ref_doctype: str, ref_docname: str, deta
 		if not onboarded:
 			# A gateway with no status text of its own would leave the mark in place.
 			account.db_set("gateway_status", None)
+		account.save_bank_account(details.bank_name, details.bank_account_number)
 	account.reload()
 	account.update_from_gateway()
 	return account

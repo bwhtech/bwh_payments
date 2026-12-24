@@ -12,6 +12,8 @@
   "ref_doctype",
   "ref_docname",
   "status",
+  "bank_name",
+  "bank_account_last4",
   "column_break_account",
   "account_id",
   "gateway_status",
@@ -58,6 +60,20 @@
    "search_index": 1
   },
   {
+   "fieldname": "bank_name",
+   "fieldtype": "Data",
+   "label": "Bank Name",
+   "read_only": 1
+  },
+  {
+   "description": "The full number is never stored.",
+   "fieldname": "bank_account_last4",
+   "fieldtype": "Data",
+   "label": "Bank Account Last 4 Digits",
+   "length": 4,
+   "read_only": 1
+  },
+  {
    "fieldname": "column_break_account",
    "fieldtype": "Column Break"
   },
@@ -89,7 +105,7 @@
  "grid_page_length": 50,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-12-22 18:00:00.000000",
+ "modified": "2026-12-24 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "BWH Payments",
  "name": "Gateway Linked Account",

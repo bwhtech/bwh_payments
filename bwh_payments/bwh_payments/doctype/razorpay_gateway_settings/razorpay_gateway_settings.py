@@ -11,6 +11,7 @@ from frappe.utils import validate_email_address
 from frappe.utils.data import add_to_date, flt, get_datetime, now_datetime
 
 from bwh_payments.base_class import (
+	COOLING_PERIOD,
 	CheckoutSession,
 	EmbeddedCheckout,
 	LinkedAccountDetails,
@@ -80,7 +81,6 @@ ROUTE_ACTIVATION_STATUS_MAP = {
 }
 # Razorpay takes no transfers to a linked account this soon after it was made.
 ROUTE_COOLING_HOURS = 24
-ROUTE_COOLING_STATUS = "cooling_period"
 # The 4th character of a PAN names its holder's type. Razorpay takes a person's PAN on the stakeholder only.
 PERSONAL_PAN_TYPE = "P"
 
@@ -535,7 +535,7 @@ class RazorpayGatewaySettings(Document, PaymentGatewayBase):
 		# The hourly sync asks again. A checkout that names the account before then would fail.
 		cooled_at = add_to_date(get_datetime(reference["account_created_at"]), hours=ROUTE_COOLING_HOURS)
 		if status == "Active" and cooled_at > now_datetime():
-			status, gateway_status = "Pending", ROUTE_COOLING_STATUS
+			status, gateway_status = "Pending", COOLING_PERIOD
 		return LinkedAccountState(
 			status=status,
 			gateway_status=gateway_status,

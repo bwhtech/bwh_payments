@@ -8,6 +8,8 @@ from bwh_payments.splits import SplitRefund
 
 # `gateway_status` of an account whose first onboarding failed: the gateway has nothing to review yet.
 ONBOARDING_INCOMPLETE = "onboarding_incomplete"
+# `gateway_status` of an account the gateway approved but cannot pay yet, so its status is still Pending.
+COOLING_PERIOD = "cooling_period"
 
 
 class GatewayResult(BaseModel):
@@ -121,7 +123,8 @@ class Address(BaseModel):
 
 
 class LinkedAccountDetails(BaseModel):
-	"""Payee onboarding payload. Passed to the gateway, never stored or logged."""
+	"""Payee onboarding payload. Passed to the gateway and never logged. Only `bank_name` and the last four
+	digits of the bank account are stored."""
 
 	model_config = ConfigDict(extra="forbid")
 
@@ -139,6 +142,8 @@ class LinkedAccountDetails(BaseModel):
 	bank_account_number: str
 	ifsc_code: str
 	beneficiary_name: str
+	# For display only. No gateway is sent it.
+	bank_name: str | None = None
 	terms_accepted: Literal[True]
 
 

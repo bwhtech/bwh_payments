@@ -103,7 +103,8 @@ A refund after the release is refused, as on PayU.
 - Each id is committed when it arrives, so a stopped onboarding continues where it stopped.
 - A PAN with `P` as its 4th character is a person's and goes on the stakeholder. Any other is the business's
   and goes in `legal_info`.
-- PAN and bank details are never stored or logged. Razorpay's reason for a refusal is shown to the payee,
+- PAN and bank details are never logged. Only the bank's name and the last four digits of the account number
+  are stored, so the payee can see which account is paid. Razorpay's reason for a refusal is shown to the payee,
   with every value that we sent blanked out.
 - Status: `activated` is `Active`, `needs_clarification` is `Needs Clarification`, `suspended` is `Suspended`,
   and the rest is `Pending`.
